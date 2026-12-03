@@ -25,7 +25,7 @@ import pytest
 from crow_cli.agent.compact import compact
 from crow_cli.agent.prompt import default_system_prompt, render_template
 from crow_cli.agent.session import make_agent_session
-from crow_cli.config import Config
+from crow_cli.config import Config, max_compact_tokens_for
 from crow_cli.memory import build_agent_id, get_engine, get_prompt
 
 from tests.e2e.test_session_update_transmission import get_llm_client
@@ -192,6 +192,8 @@ async def test_live_default_compact_mints_the_next_generation(tmp_path):
 
     # --- crow's OWN prompt: same template row, same args, re-rendered -------
     default = default_system_prompt(config, str(project), session.session_id)
+    # The harness states the per-model compaction budget in the prompt args.
+    default.template_args["compact_threshold"] = max_compact_tokens_for(config, model_id)
     assert new_session.prompt_id == session.prompt_id
     engine = get_engine(config.db_uri)
     assert get_prompt(engine, new_session.prompt_id).template == default.template

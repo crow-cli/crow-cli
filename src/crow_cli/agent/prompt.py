@@ -463,6 +463,7 @@ def default_system_prompt(
             "skills": get_skills(roots),
             "skills_dir": config.skills_dir,
             "skills_roots": [str(root) for root in roots],
+            "compact_threshold": config.MAX_COMPACT_TOKENS,
         },
     )
 

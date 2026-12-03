@@ -120,6 +120,17 @@ lost, so print important intermediate results. A timeout does not kill the
 cell; it may remain busy and its output can be collected by a later call.
 </HARNESS>
 
+{% if compact_threshold %}
+<CONTEXT_BUDGET>
+Your context is NOT unlimited. This session compacts at {{ compact_threshold }}
+tokens: past that point the history is summarized and detail is lost. Budget
+accordingly — explore only what the task needs, then MAKE THE CHANGE. Reading
+every file, looping on research, or re-exploring after a compaction until the
+window fills again is a failure mode, not thoroughness. Land concrete edits
+early and leave headroom to verify them.
+</CONTEXT_BUDGET>
+{% endif %}
+
 <TOOLS>
 The model-facing tools are stable async Python helpers inside the persistent
 kernel. Trust these contracts:

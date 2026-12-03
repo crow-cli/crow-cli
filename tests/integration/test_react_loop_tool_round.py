@@ -501,7 +501,8 @@ async def test_react_loop_compacts_with_the_callables_it_was_given(tmp_path):
     )
     assert loaded_new.messages[0]["content"] == "Project agent, generation 2."
     assert loaded_new.messages[1]["content"] == "PROJECT HANDOFF for generation 2"
-    assert loaded_new.prompt_args == {"generation": 2}
+    # The harness adds the per-model compaction budget to the prompt args.
+    assert loaded_new.prompt_args == {"generation": 2, "compact_threshold": 50}
 
 
 async def test_per_model_compact_threshold_overrides_global(tmp_path):

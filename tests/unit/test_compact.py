@@ -412,7 +412,10 @@ class TestCompactionContract:
         assert [m["role"] for m in result.messages] == ["system", "user"]
         assert result.messages[0]["content"] == f"Generation 2 of {setup_session.cwd}."
         assert result.messages[1]["content"].startswith("HANDOFF:")
-        assert result.prompt_args == args
+        # The harness adds the per-model compaction budget to the prompt args.
+        assert result.prompt_args == {
+            **args, "compact_threshold": compact_config.MAX_COMPACT_TOKENS
+        }
 
     @pytest.mark.asyncio
     async def test_a_custom_compactor_can_reuse_the_default_summary(

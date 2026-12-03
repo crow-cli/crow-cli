@@ -26,6 +26,7 @@ from crow_cli.agent.prompt import (
 
 from crow_cli.config import (
     Config,
+    max_compact_tokens_for,
 )
 
 async def get_session_by_cwd(
@@ -605,6 +606,17 @@ async def make_agent_session(
         system_prompt = SystemPromptResponse(
             template=template, template_args=template_args or {}
         )
+    # State the compaction budget for the model this generation actually runs
+    # on (per-model override of the global default the factory supplied).
+    # Merge into a fresh dict: template_args may be the caller's (a compaction
+    # strategy's response) and is not ours to mutate.
+    system_prompt = SystemPromptResponse(
+        template=system_prompt.template,
+        template_args={
+            **system_prompt.template_args,
+            "compact_threshold": max_compact_tokens_for(config, model_id),
+        },
+    )
     prompt_id = await lookup_or_create_prompt(
         system_prompt.template, name="crow-default", memory_path=config.db_uri
     )
