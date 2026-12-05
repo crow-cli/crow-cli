@@ -762,7 +762,11 @@ UNRENDERED = {
 def test_every_protocol_update_kind_is_rendered_or_deliberately_not():
     kinds = _discriminators()
     assert "plan_update" in kinds, "the union moved; re-read it"
-    assert set(_RENDERS) | UNRENDERED == kinds - {str}
+    # `_`-prefixed kinds are crow extensions riding the open `str`
+    # discriminator (OtherSessionUpdate), not schema literals - the prefill
+    # gauge is one. The guarantee is about PROTOCOL kinds, so exclude them.
+    rendered = {k for k in _RENDERS if not k.startswith("_")}
+    assert rendered | UNRENDERED == kinds - {str}
 
 
 def test_every_renderer_is_a_real_method():

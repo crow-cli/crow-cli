@@ -29,6 +29,7 @@ from crow_cli.config.config import (
     parse_goal_config,
     parse_model_number,
     parse_reasoning_effort,
+    provider_type_for,
     resolve_env_vars,
     sampling_params_for,
 )
@@ -56,6 +57,7 @@ __all__ = [
     "parse_goal_config",
     "parse_model_number",
     "parse_reasoning_effort",
+    "provider_type_for",
     "resolve_env_vars",
     "sampling_params_for",
 ]

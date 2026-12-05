@@ -220,6 +220,27 @@ class Emitter:
         """The context meter: tokens in context against the compaction ceiling."""
         await self._best_effort(v2.UsageUpdate(used=used, size=size, **present(cost=cost)))
 
+    async def prefill(self, progress: dict) -> None:
+        """llama.cpp prompt-processing progress - the prefill gauge.
+
+        ``progress`` is the server's raw ``prompt_progress`` dict
+        ({total, cache, processed, time_ms}), plus ``done`` once the first
+        generated token arrives. v2 has no schema type for it, so it rides
+        ``OtherSessionUpdate`` under the ``_``-prefixed extension name the
+        spec reserves for implementations; ``time_ms`` becomes ``timeMs`` to
+        match the wire's camelCase. Best-effort like :meth:`usage`: losing a
+        gauge update degrades the UI, not the conversation.
+        """
+        await self._best_effort(
+            v2.OtherSessionUpdate(
+                session_update="_prefill_progress",
+                processed=progress.get("processed", 0),
+                total=progress.get("total", 0),
+                done=bool(progress.get("done", False)),
+                **present(cache=progress.get("cache"), timeMs=progress.get("time_ms")),
+            )
+        )
+
     # -- tool calls --------------------------------------------------------
 
     async def tool_call(self, tool_call_id: str, **patch: Any) -> None:

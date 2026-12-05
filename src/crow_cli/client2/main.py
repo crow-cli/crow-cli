@@ -157,6 +157,9 @@ class TerminalClient(HeadlessClient):
         #: ``terminal_update`` is for a client that was NOT watching; rendering
         #: it after the chunks is showing the same output twice.
         self._streamed: set[str] = set()
+        #: A prefill progress line is open on stdout (no trailing newline
+        #: yet). The next non-prefill render must finalize it first.
+        self._prefill_open = False
         #: True while a prompt THIS client sent is in flight. See ``own_echo``.
         self._our_prompt = False
         self.title: Optional[str] = None
@@ -207,6 +210,10 @@ class TerminalClient(HeadlessClient):
         never seen should print its name, not fall through a type check into
         silence."""
         kind = getattr(update, "session_update", None) or ""
+        if kind != "_prefill_progress" and self._prefill_open:
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+            self._prefill_open = False
         handler = _RENDERS.get(kind)
         if handler is None:
             self.console.print(f"[dim]· {kind or type(update).__name__}[/dim]")
@@ -315,6 +322,32 @@ class TerminalClient(HeadlessClient):
             f"\n[dim]context {update.used:,}/{update.size:,}{extra}[/dim]"
         )
 
+    def _prefill(self, update: Any) -> None:
+        """llama.cpp prompt-processing progress: one overwriting line.
+
+        Written straight to stdout with a carriage return, not through rich:
+        every chunk is a new percentage of the SAME prefill, and a console
+        print per chunk would bury the transcript in progress lines. The
+        line finalizes (newline) on done so the first token renders below
+        it; ``render`` also finalizes it if anything else arrives first.
+        """
+        # The fields ride OtherSessionUpdate's extra="allow" payload, and
+        # the SDK's BaseModel does not expose extras as attributes - they
+        # live in model_extra.
+        fields = update.model_extra or {}
+        processed = fields.get("processed", 0) or 0
+        total = fields.get("total", 0) or 0
+        cache = fields.get("cache", 0) or 0
+        time_ms = fields.get("timeMs", 0) or 0
+        pct = f"{processed / total:.0%}" if total else "?"
+        work = processed - cache
+        speed = f" · {work / (time_ms / 1000):,.0f} tok/s" if time_ms > 0 and work > 0 else ""
+        sys.stdout.write(f"\r\x1b[2Kprefill {pct} ({processed:,}/{total:,}){speed}")
+        self._prefill_open = not fields.get("done", False)
+        if not self._prefill_open:
+            sys.stdout.write("\n")
+        sys.stdout.flush()
+
     def _state(self, update: Any) -> None:
         state = getattr(update, "state", None)
         if state == "idle":
@@ -400,6 +433,7 @@ _RENDERS = {
     "terminal_update": TerminalClient._terminal,
     "terminal_output_chunk": TerminalClient._terminal_chunk,
     "usage_update": TerminalClient._usage,
+    "_prefill_progress": TerminalClient._prefill,
     "state_update": TerminalClient._state,
     "session_info_update": TerminalClient._session_info,
     "available_commands_update": TerminalClient._commands,

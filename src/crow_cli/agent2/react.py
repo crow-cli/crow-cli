@@ -208,6 +208,7 @@ async def _step(state: LoopState, turn: int, deps: Deps, engine: Any) -> Step:
             deps.state,
             on_thought=on_thought,
             on_content=on_content,
+            on_prefill=emitter.prefill,
             chunk_log_path=chunk_log_path,
         )
     except asyncio.CancelledError:

@@ -45,7 +45,12 @@ from crow_cli.agent.model_routing import (
 # have no protocol in them, and a second copy of the range grammar is a second
 # thing to keep in step.
 from crow_cli.agent.prompt import context_fetcher, uri_to_path
-from crow_cli.config import Config, build_sampling_params, sampling_params_for
+from crow_cli.config import (
+    Config,
+    build_sampling_params,
+    provider_type_for,
+    sampling_params_for,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +69,11 @@ RETRYABLE_STATUS = (429, 500, 502, 503, 504)
 
 #: Callbacks are awaited, so the react loop can hand the emitter straight in.
 TokenSink = Callable[[str], Awaitable[None]]
+
+#: llama.cpp prompt-processing progress, as the server reports it:
+#: {total, cache, processed, time_ms}, plus done=True on the final emission
+#: (the first generated token). Awaited like TokenSink.
+PrefillSink = Callable[[dict], Awaitable[None]]
 
 
 def normalize_blocks(content: Any) -> list[dict]:
@@ -279,6 +289,15 @@ async def send_request(
     else:
         sampling = build_sampling_params(reasoning_effort, temperature)
 
+    # llama.cpp servers report prompt-processing progress inside the stream
+    # when asked (return_progress) - the prefill gauge. Standard OpenAI
+    # providers do not know the field, so it is sent only to a provider
+    # explicitly typed llamacpp. Merged into any existing extra_body (the
+    # non-standard sampling knobs) rather than replacing it.
+    if config is not None and provider_type_for(config, routed_model) == "llamacpp":
+        extra_body = {**(sampling.get("extra_body") or {}), "return_progress": True}
+        sampling = {**sampling, "extra_body": extra_body}
+
     if request_log_path:
         payload = {
             "model": routed_model,
@@ -463,14 +482,25 @@ async def stream(
     *,
     on_thought: Optional[TokenSink] = None,
     on_content: Optional[TokenSink] = None,
+    on_prefill: Optional[PrefillSink] = None,
     chunk_log_path: Optional[str] = None,
 ) -> Completion:
     """Consume a streaming completion into ``state``, fanning tokens out.
 
     Cancellation propagates: the caller persists ``state`` on the way out,
     which is why accumulation lives in a passed-in object rather than locals.
+
+    ``on_prefill`` receives llama.cpp prompt-processing progress. The server
+    rides it inside ordinary chunks as a top-level ``prompt_progress`` field
+    (the openai SDK keeps unknown fields in ``model_extra``, reachable by
+    attribute); only a llamacpp-typed provider asked for it, so for everyone
+    else it is simply never present. The first generated token ends prefill:
+    a final ``done=True`` emission lets the client retire the gauge even if
+    the server's own 100% update never arrived.
     """
     usage: Optional[dict] = None
+    last_progress: Optional[dict] = None
+    prefill_done = False
     log_file = open(chunk_log_path, "a") if chunk_log_path else None
     try:
         async for chunk in response:
@@ -480,10 +510,20 @@ async def stream(
                     "completion_tokens": getattr(chunk.usage, "completion_tokens", None),
                     "total_tokens": getattr(chunk.usage, "total_tokens", None),
                 }
+            if on_prefill is not None and not prefill_done:
+                progress = getattr(chunk, "prompt_progress", None)
+                if progress is not None:
+                    last_progress = dict(progress)
+                    await on_prefill(last_progress)
             if log_file is not None:
                 log_file.write(json.dumps(serialize_chunk(chunk), ensure_ascii=False) + "\n")
                 log_file.flush()
-            for kind, token in _accumulate_chunk(chunk, state):
+            tokens = _accumulate_chunk(chunk, state)
+            if tokens and last_progress is not None and not prefill_done:
+                prefill_done = True
+                if on_prefill is not None:
+                    await on_prefill({**last_progress, "done": True})
+            for kind, token in tokens:
                 if kind == "thinking" and on_thought is not None:
                     await on_thought(token)
                 elif kind == "content" and on_content is not None:

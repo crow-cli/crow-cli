@@ -234,11 +234,33 @@ def max_compact_tokens_for(config: "Config", model_id: str) -> int:
     return config.MAX_COMPACT_TOKENS
 
 
+def provider_type_for(config: "Config", model_id: str) -> str | None:
+    """The provider TYPE behind a model (e.g. "llamacpp"), or None.
+
+    Resolves the model the same way :func:`sampling_params_for` does - by
+    ``model_id``, which is what ``session.model_identifier`` carries - then
+    looks up its provider's ``type``. Callers use this to decide whether a
+    request may carry server-specific fields; a model or provider not in
+    config is a standard OpenAI-compatible endpoint (None)."""
+    model = next(
+        (m for m in config.llm.models.values() if m.model_id == model_id), None
+    )
+    if model is None:
+        return None
+    provider = config.llm.providers.get(model.provider_name)
+    return provider.type if provider is not None else None
+
+
 @dataclass
 class LLMProvider:
     name: str
     base_url: str | None = None
     api_key: str | None = field(default=None, repr=False)
+    # What speaks the OpenAI dialect on the other end. "llamacpp" marks a
+    # llama.cpp server, which accepts non-standard request fields (e.g.
+    # return_progress) and reports prompt-processing progress mid-stream.
+    # None = a standard OpenAI-compatible provider; nothing extra is sent.
+    type: str | None = None
 
 
 @dataclass
@@ -464,6 +486,7 @@ class Config:
                 name=name,
                 api_key=data.get("api_key"),
                 base_url=data.get("base_url"),
+                type=data.get("type"),
             )
 
         # Parse models
