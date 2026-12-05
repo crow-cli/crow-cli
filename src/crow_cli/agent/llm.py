@@ -2,8 +2,7 @@
 LLM (Large Language Model) utilities.
 """
 
-import httpx
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 
 from crow_cli.config import LLMProvider
 from logging import Logger
@@ -39,7 +38,7 @@ def configure_llm(
     base_url = provider.base_url
 
     if debug:
-        http_client = httpx.AsyncClient(event_hooks={"request": [log_request]})
+        http_client = DefaultAsyncHttpxClient(event_hooks={"request": [log_request]})
     else:
         http_client = None
 
@@ -51,7 +50,9 @@ def configure_llm(
         # SDK defaults (connect=5s, read=600s) kill turns on slow providers:
         # reasoning models can stream no bytes for >10min, and a flaky route
         # to the endpoint needs more than 5s to connect.
-        timeout=httpx.Timeout(1800.0, connect=30.0),
+        # Tuple form (connect, read, write, pool): accepted by httpx AND
+        # httpx2, so it survives the openai SDK's httpx->httpx2 migration.
+        timeout=(30.0, 1800.0, 1800.0, 1800.0),
     )
     logger.info(f"USER-AGENT: {client.user_agent}") # =
     return client
