@@ -189,7 +189,7 @@ def _is_binary(path) -> bool:
 
 
 def _number(lines: list[str], offset: int, total: int) -> str:
-    """Line-numbered window (1-indexed, arrow separator — the read tool's
+    """Line-numbered window (1-indexed, box-drawing separator — the read tool's
     format, so a model that has read files before reads this the same way),
     plus the paging notice when the file was cut. An empty window gets no
     notice: "showing lines 1-0" is noise, and .truncated says it in code."""
@@ -200,7 +200,7 @@ def _number(lines: list[str], offset: int, total: int) -> str:
     for idx, line in enumerate(lines):
         if len(line) > _MAX_LINE_LENGTH:
             line = line[:_MAX_LINE_LENGTH] + "... [line truncated]"
-        out.append(f"{offset + idx:>{padding}}\u2192{line}")
+        out.append(f"{offset + idx:>{padding}}\u2502{line}")
     text = "\n".join(out)
     if offset - 1 + len(lines) < total:
         text += (
