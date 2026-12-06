@@ -575,8 +575,8 @@ def meta_server(tmp_path: Path):
     )
 
 
-def crow_mcp2_server():
-    """The real crow-mcp2, on this interpreter.
+def crow_mcp_server():
+    """The real crow-mcp, on this interpreter.
 
     ``-m`` rather than the console script so the gate runs against THIS tree
     with no PATH lookup and no installed entry point. This is a real kernel
@@ -585,9 +585,9 @@ def crow_mcp2_server():
     that actually sends progress notifications.
     """
     return v2.schema.StdioMcpServer(
-        name="crow-mcp2",
+        name="crow-mcp",
         command=sys.executable,
-        args=["-m", "crow_cli.mcp2.main"],
+        args=["-m", "crow_cli.mcp.server.main"],
         env=[],
     )
 
@@ -1094,7 +1094,7 @@ async def test_a_live_execute_call_is_a_terminal_and_not_a_tool_result(tmp_path)
     snapshot, because the server cannot know who was watching), and an exit
     status on the TERMINAL that is independent of the call's own status.
 
-    Scripted model, real crow-mcp2, real kernel. ``tests/e2e`` proves a live
+    Scripted model, real crow-mcp, real kernel. ``tests/e2e`` proves a live
     provider drives the same path; only this pins the sequence deterministically.
     """
     cell = "print('CROW-GATE')"
@@ -1103,7 +1103,7 @@ async def test_a_live_execute_call_is_a_terminal_and_not_a_tool_result(tmp_path)
         text("ran it") + [usage(20)],
     ]
     async with gate(tmp_path, scripts) as g:
-        await g.new_session(mcp_servers=[crow_mcp2_server()])
+        await g.new_session(mcp_servers=[crow_mcp_server()])
         await g.wait_for_idle(1)
 
         await g.prompt(v2.schema.TextContentBlock(text="run the cell"))
@@ -1196,7 +1196,7 @@ async def test_a_client_can_reset_the_kernel_without_a_turn(tmp_path):
     stay exactly as they were, which is the whole reason the signal exists
     separately from the reconnect path.
 
-    Scripted model, real crow-mcp2, real kernels. The proof is behavioural
+    Scripted model, real crow-mcp, real kernels. The proof is behavioural
     rather than a return code: a "reset" that quietly built a SECOND kernel
     under a different key would answer the same ``True``, so what is asserted
     is that the next cell cannot see the one before it.
@@ -1210,7 +1210,7 @@ async def test_a_client_can_reset_the_kernel_without_a_turn(tmp_path):
         text("read it") + [usage(11)],
     ]
     async with gate(tmp_path, scripts) as g:
-        await g.new_session(mcp_servers=[crow_mcp2_server()])
+        await g.new_session(mcp_servers=[crow_mcp_server()])
         await g.wait_for_idle(1)
 
         await g.prompt(v2.schema.TextContentBlock(text="set it"))

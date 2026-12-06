@@ -28,7 +28,6 @@ collect_ignore = [
     "e2e/test_task_high_priority_preemption.py",
     "e2e/test_task_mcp_launch.py",
     "e2e/test_task_race_regression.py",
-    "integration/test_agent2_gate.py",
     "integration/test_mcp2_runner.py",
     "integration/test_mcp_tool_selection.py",
     "mcp/test_execute_kernel_recovery.py",
