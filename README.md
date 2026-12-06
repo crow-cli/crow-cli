@@ -20,7 +20,7 @@ Two ideas hold the whole thing together.
 
 **Persistence is the point.** Every session lives in a SQL database (`~/.agents/crow/crow.db` — sqlite by default, PostgreSQL when you want one store shared across machines) with full-text search over every message. Agents recall past conversations, read each other's sessions and delegate work to one another through that store; there is no bespoke agent-to-agent protocol, just a shared database and a read query. Images are content-addressed files beside the database, hydrated to base64 only when they are actually sent to the LLM. Sessions get memorable coolname ids (`taupe-squirrel-of-splendid-potency`) you can resume, fork, or read from any other agent.
 
-**The client owns the tools.** The agent has *no* builtin tool supply. Whatever MCP servers the client hands it at `session/new` are exactly the tools that session gets — see [Tools](#tools-the-client-owns-the-supply). crow's own clients pass crow's own MCP server, which is why a fresh install works; a third-party client passes its own.
+**The agent ships with tools, and merges the client's.** The agent's own supply (config.yaml's `mcpServers` — `crow-mcp` out of the box) is merged with whatever the client hands it at `session/new`, so a fresh install works and a third-party client can layer its own servers on top — see [Tools](#tools-the-agent-ships-with-a-supply). `--no-default-tool` drops the agent's own supply, leaving the session's tools to be exactly what its client sent.
 
 ## Requirements
 
@@ -228,9 +228,9 @@ For [Zed](https://zed.dev/), declare the agent *and* its tool supply — Zed for
 }
 ```
 
-## Tools: the client owns the supply
+## Tools: the agent ships with a supply
 
-This is the part that surprises people, so it is worth stating plainly: **the agent has no builtin MCP servers.** `mcpServers` in `~/.agents/crow/config.yaml` is consumed by the *client* — `crow-cli run` converts it to ACP `mcpServers` and passes it at `session/new`/`load_session`. Empty or absent means the session runs with zero tools. `crow-cli init` writes the entry below, which is the only reason a fresh install has tools at all:
+The agent is not toolless by default. `mcpServers` in `~/.agents/crow/config.yaml` is the agent's own supply, and `crow-cli init` writes the entry below so a fresh install has tools out of the box:
 
 ```yaml
 mcpServers:
@@ -240,7 +240,10 @@ mcpServers:
     args: [mcp]
 ```
 
-An `agent_servers` entry may carry its own `mcpServers`, which *replaces* the global supply for that agent only — that is how a v2 agent gets `crow-mcp2` without changing what the v1 sessions on the same box are handed.
+At `session/new` the agent merges this supply with whatever its client sent — a client entry replaces a same-named config entry, everything else lands beside it — so a third-party client can layer its own servers on top of crow's without displacing them. Two switches change who owns the supply:
+
+- `--no-default-tool` drops config.yaml's servers from every session, so the session's tools are exactly the ones its client sent. That is what makes an agent generic by construction rather than by prompt: a conductor whose only arm is the MCP server it was handed cannot reach for `execute` and go off script.
+- An `agent_servers` entry may carry its own `mcpServers`, which *replaces* the global supply for that agent only — that is how a v2 agent gets `crow-mcp2` without changing what the v1 sessions on the same box are handed.
 
 One binary serves two tool surfaces:
 
