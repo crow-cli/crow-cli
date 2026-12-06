@@ -37,6 +37,7 @@ free — see _LAZY_V2 for why `task` is not ambient in every kernel.
 """
 
 _LAZY = {
+    "blender": ("crow_cli.tools.blender_tool", "blender"),
     "edit": ("crow_cli.tools.edit_tool", "edit"),
     "fs": ("crow_cli.tools.fs_tool", "fs"),
     "memory": ("crow_cli.tools.memory_tool", "memory"),
