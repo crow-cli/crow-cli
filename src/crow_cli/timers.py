@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from celery import Celery
@@ -174,6 +175,159 @@ def fire_timer(task_id: str, db_uri: str, redis_url: str) -> dict:
         engine.dispose()
 
 
+#: ``Task.kind`` for a process sensor. Free text on the row, same as KIND.
+KIND_WATCH = "watch"
+
+#: The sensor's wire name. Same deployment rule as TASK_NAME: a worker that
+#: has never heard of it leaves the job unclaimed in the queue.
+WATCH_NAME = "crow.watch_process"
+
+
+def _log_tail(log_path: str, limit: int = 2000) -> str:
+    """Last ``limit`` bytes of a log, decoded lossily. Empty if unreadable."""
+    try:
+        with open(log_path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - limit))
+            return fh.read().decode("utf-8", "replace").strip()
+    except OSError:
+        return ""
+
+
+def watch_process(
+    task_id: str,
+    db_uri: str,
+    redis_url: str,
+    pid: int | None,
+    exit_path: str,
+    log_path: str,
+    poll: float,
+) -> dict:
+    """Airflow-style sensor: poll one process, wake its owner when it exits.
+
+    The exit code rides in a file, not in a pipe: ``proc("start")`` wraps its
+    command as ``"$@"; echo $? > <log>.exit``, so the status is durable on disk
+    and readable by a worker that never owned the child — which is the whole
+    point, since the kernel that started the process may be long gone.
+
+    Three exits, in order of preference:
+
+    * the exit file exists — the process ran to completion; the row closes
+      ``completed`` on code 0 and ``failed`` on anything else, with the code
+      and a log tail in the delivery;
+    * no exit file but the pid is gone — something killed the wrapper before
+      it could write; the row closes ``failed`` saying so;
+    * still alive — re-enqueue THIS job with ``countdown=poll`` and return
+      without touching the row. The chain of polls is the sensor; each link
+      is an ordinary at-least-once job, and a redelivered link that finds the
+      row terminal (a ``task_cancel`` won the race) stops the chain instead
+      of rescheduling it.
+    """
+    engine = get_engine(db_uri)
+    try:
+        row = get_task(engine, task_id)
+        if row is None:
+            return {"task_id": task_id, "landed": False, "reason": "no such task"}
+        if row.status != "running":
+            return {"task_id": task_id, "landed": False, "reason": "already terminal"}
+        code = None
+        gone = False
+        if exit_path and os.path.exists(exit_path):
+            code = int(Path(exit_path).read_text().strip())
+        else:
+            alive = True
+            if pid:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    alive = False
+                except PermissionError:
+                    pass  # alive, owned by somebody else
+            if alive:
+                app.tasks[WATCH_NAME].apply_async(
+                    args=(task_id, db_uri, redis_url, pid, exit_path, log_path, poll),
+                    countdown=poll,
+                )
+                return {"task_id": task_id, "landed": False, "reason": "running", "next_poll": poll}
+            gone = True
+        if gone:
+            status, head = "failed", f"process {pid} gone without an exit record"
+        else:
+            status = "completed" if code == 0 else "failed"
+            head = f"process {pid} exited {code}"
+        note = row.prompt or ""
+        content = f"[{task_id}: {head}]"
+        if note:
+            content = f"{content}\n{note}"
+        tail = _log_tail(log_path) if log_path else ""
+        if tail:
+            content = f"{content}\n--- log tail ---\n{tail}"
+        landed = finish_task(engine, task_id, result=head, status=status, content=content)
+        if not landed:
+            return {"task_id": task_id, "landed": False, "reason": "already terminal"}
+        poked = asyncio.run(
+            publish_wake(
+                redis_url,
+                Poke(
+                    session_id=row.owner_session,
+                    task_id=task_id,
+                    priority=row.priority,
+                    kind=row.kind,
+                ),
+            )
+        )
+        return {"task_id": task_id, "landed": True, "poked": poked, "exit_code": code}
+    finally:
+        engine.dispose()
+
+
+def schedule_watch(
+    engine,
+    *,
+    db_uri: str,
+    redis_url: str,
+    owner: str,
+    pid: int | None,
+    exit_path: str,
+    log_path: str,
+    poll: float = 10.0,
+    note: str = "",
+    priority: str = "low",
+    tool_call_id: str | None = None,
+    target: Celery | None = None,
+) -> str:
+    """Mint a sensor row and enqueue its first poll ``poll`` seconds from now.
+
+    Same contract as :func:`schedule_timer`: row committed before enqueue,
+    closed ``failed`` with no delivery if the enqueue raises, ``task_id``
+    returned as the owner's handle for ``task_read`` / ``task_cancel``.
+    """
+    task_id = launch_next_task(
+        engine,
+        owner_session=owner,
+        kind=KIND_WATCH,
+        tool_call_id=tool_call_id,
+        prompt=note,
+        priority=priority,
+    )
+    try:
+        (target or app).tasks[WATCH_NAME].apply_async(
+            args=(task_id, db_uri, redis_url, pid, exit_path, log_path, poll),
+            countdown=poll,
+        )
+    except Exception as exc:
+        finish_task(
+            engine,
+            task_id,
+            result=f"{type(exc).__name__}: {exc}",
+            status="failed",
+            deliver=False,
+        )
+        raise
+    return task_id
+
+
 def make_app(redis_url: str) -> Celery:
     """Build one configured app, job registered, against one redis.
 
@@ -194,6 +348,14 @@ def make_app(redis_url: str) -> Celery:
         retry_jitter=True,
         max_retries=MAX_RETRIES,
     )(fire_timer)
+    target.task(
+        name=WATCH_NAME,
+        autoretry_for=(OperationalError,),
+        retry_backoff=True,
+        retry_backoff_max=60,
+        retry_jitter=True,
+        max_retries=MAX_RETRIES,
+    )(watch_process)
     return target
 
 

@@ -73,6 +73,8 @@ _LAZY_V2 = {
     "task_cancel": ("crow_cli.tools.task_tool", "task_cancel"),
     "task_read": ("crow_cli.tools.task_tool", "task_read"),
     "task_send": ("crow_cli.tools.task_tool", "task_send"),
+    "wake_in": ("crow_cli.tools.wake_tool", "wake_in"),
+    "wake_on": ("crow_cli.tools.wake_tool", "wake_on"),
 }
 
 #: Which flavour THIS module instance is. Remembered rather than inferred so
