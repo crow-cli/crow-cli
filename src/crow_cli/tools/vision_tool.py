@@ -1,14 +1,15 @@
 """vision — capture images into the session ImageStore.
 
-Modes:
-- ``file``    — read an image from disk (normalizes like the old
-  read_image_file MCP tool: decode, cap at the 1568px vision-model tile
-  ceiling, re-encode in the file's format).
-- ``webcam``  — capture one frame (the old capture_webcam tool: V4L2,
-  MJPG forced for UVC cameras, warm-up frames for auto-exposure). This
-  mode is first-class — it is the door to robotics; it never gets dropped.
-- ``video``   — later: the video-frames skill as a mode (frame extraction
-  -> N file results).
+Methods:
+- ``vision.file(path)``    — read an image from disk (normalizes like the
+  old read_image_file MCP tool: decode, cap at the 1568px vision-model
+  tile ceiling, re-encode in the file's format).
+- ``vision.webcam(device_index)``  — capture one frame (the old
+  capture_webcam tool: V4L2, MJPG forced for UVC cameras, warm-up frames
+  for auto-exposure). This is first-class — it is the door to robotics;
+  it never gets dropped.
+- ``video``   — later: the video-frames skill as a method (frame
+  extraction -> N file results).
 
 Bytes go to the ImageStore at CALL time, keyed ``<sha256hex><ext>`` (same
 scheme as messages.extract_images — dupes dedupe free, and the server's
@@ -125,34 +126,62 @@ def _capture_webcam(device_index: int) -> VisionResult:
     return _store(raw, "image/jpeg", w, h, f"webcam:{device_index}")
 
 
-@subtool(tool="vision")
-async def vision(
-    mode: str,
-    path: str | None = None,
-    device_index: int = 6,
-) -> VisionResult:
-    """Capture an image into the session ImageStore; returns a VisionResult.
+class Vision:
+    """Capture images into the session ImageStore.
 
-    Args:
-        mode: "file" (read from disk) or "webcam" (capture one frame).
-        path: image path — required for mode="file" (jpg/jpeg/png/bmp/webp).
-        device_index: webcam device index — mode="webcam" only (default 6).
-
-    Returns:
-        VisionResult — .key (ImageStore ref), .mime, .width, .height,
-        .source. The llm_images refs on the register entry tell the
-        server-side drain to prepend hydrated image blocks to execute's
-        output — the only LLM-side modification that exists; the client
-        sees a real image block on the sibling tool call.
-
-    Raises:
-        VisionError: bad mode/path, undecodable file, no store, dead webcam.
+    Two modes, now named by methods instead of a mode string:
+    ``vision.file(path)`` reads an image from disk, ``vision.webcam()``
+    captures one frame. Both return a VisionResult; the bytes go to the
+    ImageStore at call time, keyed ``<sha256hex><ext>`` (same scheme as
+    messages.extract_images — dupes dedupe free, and the server's
+    HybridReadStore read-fallback means kernel-written blobs hydrate even
+    when the server stores to S3). The VisionResult, the register entry,
+    and the subtool_calls row all hold refs, never bytes.
     """
-    if mode == "file":
+
+    @staticmethod
+    @subtool(tool="vision", mode="file")
+    async def file(path: str | None = None) -> VisionResult:
+        """Read an image from disk into the session ImageStore.
+
+        Normalizes like the old read_image_file MCP tool: decode, cap at
+        the 1568px vision-model tile ceiling, re-encode in the file's
+        format (jpg/jpeg/png/bmp/webp).
+
+        Args:
+            path: image path — required.
+
+        Returns:
+            VisionResult — .key (ImageStore ref), .mime, .width, .height,
+            .source. The llm_images refs on the register entry tell the
+            server-side drain to prepend hydrated image blocks to execute's
+            output — the only LLM-side modification that exists; the client
+            sees a real image block on the sibling tool call.
+
+        Raises:
+            VisionError: missing path, unsupported extension, undecodable
+                file, no store.
+        """
         if not path:
-            raise VisionError("mode='file' requires path=")
+            raise VisionError("vision.file requires path=")
         # cv2 is blocking C — keep the kernel's loop responsive.
         return await asyncio.to_thread(_capture_file, path)
-    if mode == "webcam":
+
+    @staticmethod
+    @subtool(tool="vision", mode="webcam")
+    async def webcam(device_index: int = 6) -> VisionResult:
+        """Capture one frame from a webcam into the session ImageStore.
+
+        Args:
+            device_index: V4L2 device index (default 6).
+
+        Returns:
+            VisionResult — .key, .mime, .width, .height, .source.
+
+        Raises:
+            VisionError: dead webcam, no store.
+        """
         return await asyncio.to_thread(_capture_webcam, int(device_index))
-    raise VisionError(f"unknown vision mode {mode!r} — expected 'file' or 'webcam'")
+
+
+vision = Vision

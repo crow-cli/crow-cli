@@ -1,6 +1,6 @@
-"""vision(mode="file"|"webcam") — the Python channel: VisionResult with the
+"""vision.file(...) / vision.webcam(...) — the Python channel: VisionResult with the
 image-blob repr, ImageStore write-through at call time (content-addressed
-keys, dedupe free), dynamic mode recording, and raised VisionErrors."""
+keys, dedupe free), per-method mode recording, and raised VisionErrors."""
 
 import pytest
 
@@ -41,7 +41,7 @@ def _make_png(path, w=64, h=48, color=(0, 0, 255)):
 @pytest.mark.asyncio
 async def test_file_mode_stores_and_returns_result(tmp_path, images_dir):
     src = _make_png(tmp_path / "shot.png")
-    result = await vision(mode="file", path=str(src))
+    result = await vision.file(path=str(src))
 
     assert isinstance(result, VisionResult)
     assert result
@@ -75,7 +75,7 @@ async def test_image_property_returns_pil(tmp_path, images_dir):
     from PIL import Image as PILImage
 
     src = _make_png(tmp_path / "shot.png", w=32, h=16, color=(7, 8, 9))
-    result = await vision(mode="file", path=str(src))
+    result = await vision.file(path=str(src))
 
     img = result.image
     assert isinstance(img, PILImage.Image)
@@ -92,7 +92,7 @@ async def test_image_property_returns_pil(tmp_path, images_dir):
 @pytest.mark.asyncio
 async def test_file_mode_caps_resolution(tmp_path, images_dir):
     src = _make_png(tmp_path / "big.png", w=3000, h=2000)
-    result = await vision(mode="file", path=str(src))
+    result = await vision.file(path=str(src))
     # int() truncation on the scale can land a pixel under the ceiling
     assert max(result.width, result.height) <= 1568
     assert max(result.width, result.height) >= 1560
@@ -102,8 +102,8 @@ async def test_file_mode_caps_resolution(tmp_path, images_dir):
 async def test_same_bytes_dedupe_same_key(tmp_path, images_dir):
     a = _make_png(tmp_path / "a.png", color=(1, 2, 3))
     b = _make_png(tmp_path / "b.png", color=(1, 2, 3))
-    ra = await vision(mode="file", path=str(a))
-    rb = await vision(mode="file", path=str(b))
+    ra = await vision.file(path=str(a))
+    rb = await vision.file(path=str(b))
     assert ra.key == rb.key  # content-addressed: identical pixels, one blob
     assert len(list(images_dir.iterdir())) == 1
 
@@ -111,7 +111,7 @@ async def test_same_bytes_dedupe_same_key(tmp_path, images_dir):
 @pytest.mark.asyncio
 async def test_dynamic_mode_recorded(tmp_path, images_dir):
     src = _make_png(tmp_path / "shot.png")
-    await vision(mode="file", path=str(src))
+    await vision.file(path=str(src))
     entries = pending()
     assert [(e.tool, e.mode, e.status, e.result_kind) for e in entries] == [
         ("vision", "file", "completed", "image")
@@ -137,7 +137,7 @@ async def test_webcam_mode_stores_jpeg(images_dir, monkeypatch):
         return vmod._store(raw, "image/jpeg", w, h, f"webcam:{device_index}")
 
     monkeypatch.setattr(vmod, "_capture_webcam", fake_capture)
-    result = await vmod.vision(mode="webcam", device_index=3)
+    result = await vmod.vision.webcam(device_index=3)
 
     assert result.mime == "image/jpeg"
     assert result.source == "webcam:3"
@@ -159,7 +159,7 @@ async def test_write_through_row_holds_refs(tmp_path, images_dir):
         images_dir=str(images_dir),
     )
     src = _make_png(tmp_path / "shot.png")
-    result = await vision(mode="file", path=str(src))
+    result = await vision.file(path=str(src))
 
     engine = create_engine(db_uri)
     with sessionmaker(engine)() as session:
@@ -179,27 +179,33 @@ async def test_write_through_row_holds_refs(tmp_path, images_dir):
 @pytest.mark.asyncio
 async def test_file_errors_raise(tmp_path, images_dir):
     with pytest.raises(VisionError, match="not found"):
-        await vision(mode="file", path=str(tmp_path / "ghost.png"))
+        await vision.file(path=str(tmp_path / "ghost.png"))
     with pytest.raises(VisionError, match="directory"):
-        await vision(mode="file", path=str(tmp_path))
+        await vision.file(path=str(tmp_path))
     txt = tmp_path / "notes.txt"
     txt.write_text("hi")
     with pytest.raises(VisionError, match="unsupported image extension"):
-        await vision(mode="file", path=str(txt))
+        await vision.file(path=str(txt))
     bad = tmp_path / "corrupt.png"
     bad.write_bytes(b"not a png at all")
     with pytest.raises(VisionError, match="failed to decode"):
-        await vision(mode="file", path=str(bad))
+        await vision.file(path=str(bad))
     with pytest.raises(VisionError, match="requires path"):
-        await vision(mode="file")
+        await vision.file()
     # every failure recorded
     assert [e.status for e in pending()] == ["failed"] * 5
 
 
 @pytest.mark.asyncio
-async def test_unknown_mode_raises(tmp_path, images_dir):
-    with pytest.raises(VisionError, match="unknown vision mode"):
-        await vision(mode="video", path=str(tmp_path))
+async def test_string_mode_api_is_gone(tmp_path, images_dir):
+    """The class style replaced the mode-string dispatcher: calling the
+    namespace like the old `vision(mode, ...)` raises TypeError (the class
+    takes no constructor args), and an unknown method is an AttributeError,
+    not a runtime VisionError. A typo fails at the call, statically."""
+    with pytest.raises(TypeError):
+        await vision("file", path=str(tmp_path))
+    with pytest.raises(AttributeError):
+        await vision.video(path=str(tmp_path))
 
 
 @pytest.mark.asyncio
@@ -209,7 +215,7 @@ async def test_no_store_raises(tmp_path):
     begin_cell(session_id="s1", parent_tool_call_id="t/c")
     src = _make_png(tmp_path / "shot.png")
     with pytest.raises(VisionError, match="no ImageStore"):
-        await vision(mode="file", path=str(src))
+        await vision.file(path=str(src))
 
 
 def test_store_is_fs_by_design(tmp_path):

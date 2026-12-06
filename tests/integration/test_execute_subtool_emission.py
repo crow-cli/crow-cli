@@ -286,7 +286,7 @@ async def test_drain_emits_read_subtool_located_at_the_file(tmp_path):
         mode="read",
         args={"mode": "read", "path": "/tmp/f.py", "offset": 1, "limit": 2000},
         result_kind="read",
-        acp_payload={"content": "read", "path": "/tmp/f.py", "text": "1→x = 1"},
+        acp_payload={"content": "read", "path": "/tmp/f.py", "text": "1│x = 1"},
     )
     conn = FakeConn()
     ctx = await _make_ctx(config, session, conn)
@@ -301,7 +301,7 @@ async def test_drain_emits_read_subtool_located_at_the_file(tmp_path):
     assert start.title == "fs/read: /tmp/f.py"
     assert [loc.path for loc in start.locations] == ["/tmp/f.py"]
     assert start.raw_input["mode"] == "read"
-    assert progress.content[0].content.text == "1→x = 1"
+    assert progress.content[0].content.text == "1│x = 1"
     assert done.status == "completed"
     await session.close()
 
@@ -569,7 +569,7 @@ async def test_drain_failed_fs_row_keeps_the_mode_kind(tmp_path):
         status="failed",
         result_kind="error",
         acp_payload=None,
-        error="FsError: /tmp/ghost.png is an image — vision(mode='file')",
+        error="FsError: /tmp/ghost.png is an image — vision.file(path='/tmp/ghost.png')",
     )
     conn = FakeConn()
     ctx = await _make_ctx(config, session, conn)
@@ -764,7 +764,7 @@ async def test_parallel_gather_e2e_kernel_to_client(tmp_path):
         f"ra, rb, rv = await asyncio.gather(\n"
         f"    edit({str(a)!r}, 'one', 'ONE'),\n"
         f"    edit({str(b)!r}, 'two', 'TWO'),\n"
-        f"    vision(mode='file', path={str(src)!r}),\n"
+        f"    vision.file(path={str(src)!r}),\n"
         ")\n"
         "print(ra.added + rb.added, rv.width)"
     )
@@ -1059,7 +1059,7 @@ async def test_execute_e2e_kernel_writes_and_loop_emits(tmp_path):
 
 async def test_vision_e2e_kernel_stores_and_loop_hydrates(tmp_path):
     """Full circle for the image channel: LLM calls execute -> real kernel
-    runs `await vision(mode='file')` -> bytes land in the session
+    runs `await vision.file(...)` -> bytes land in the session
     ImageStore, row holds refs -> drain emits the vision call with an ACP
     image block AND prepends a hydrated image_url block to the LLM's tool
     message."""
@@ -1079,7 +1079,7 @@ async def test_vision_e2e_kernel_stores_and_loop_hydrates(tmp_path):
     assert cv2.imwrite(str(src), frame)
 
     code = (
-        f"r = await vision(mode='file', path={str(src)!r})\n"
+        f"r = await vision.file(path={str(src)!r})\n"
         "print(r.mime, r.width, r.height)"
     )
     turn1 = [
@@ -1128,8 +1128,9 @@ async def test_vision_e2e_kernel_stores_and_loop_hydrates(tmp_path):
     start, progress, final = _by_id(conn, f"turn-1/call_sub{rows[0].id}")
     assert start.title == "vision/file"
     # rawInput is the bound call — what the code passed, plus signature
-    # defaults the register applied.
-    assert start.raw_input["mode"] == "file"
+    # defaults the register applied. The mode is no longer a call argument;
+    # it is the method's static decorator mode, recorded on the row.
+    assert rows[0].mode == "file"
     assert start.raw_input["path"] == str(src)
     block = progress.content[0].content
     assert block.type == "image"
@@ -1233,7 +1234,7 @@ async def test_fs_e2e_kernel_reads_and_loop_emits(tmp_path):
     assert [loc.path for loc in start.locations] == [str(target)]
     assert start.raw_input["mode"] == "read"
     assert start.raw_input["path"] == str(target)
-    assert progress.content[0].content.text == "1→x = 1\n2→y = 2"
+    assert progress.content[0].content.text == "1│x = 1\n2│y = 2"
     assert final.status == "completed"
 
     start, progress, final = _by_id(conn, f"turn-1/call_sub{glob_id}")

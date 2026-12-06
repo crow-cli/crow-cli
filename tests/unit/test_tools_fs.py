@@ -62,7 +62,7 @@ async def test_read_returns_numbered_window(tmp_path):
 
     assert isinstance(r, FileResult) and r
     assert r.content == "one\ntwo\nthree"
-    assert r.text.splitlines() == ["1→one", "2→two", "3→three"]
+    assert r.text.splitlines() == ["1│one", "2│two", "3│three"]
     assert (r.lines, r.offset, r.shown, r.truncated) == (3, 1, 3, False)
     assert r.result_kind == "read"
     assert r.acp_payload() == {
@@ -81,7 +81,7 @@ async def test_read_offset_and_limit_page(tmp_path):
 
     assert r.content == "3\n4\n5\n6"
     assert (r.offset, r.shown, r.lines, r.truncated) == (3, 4, 10, True)
-    assert r.text.splitlines()[0] == "3→3"
+    assert r.text.splitlines()[0] == "3│3"
     assert "showing lines 3-6 of 10 total" in r.text
 
 
@@ -99,7 +99,7 @@ async def test_read_past_eof_is_empty_not_truncated(tmp_path):
 async def test_read_image_points_at_vision(tmp_path):
     png = tmp_path / "shot.png"
     png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
-    with pytest.raises(FsError, match=r"vision\(mode='file'"):
+    with pytest.raises(FsError, match=r"vision.file\(path="):
         await fs("read", str(png))
 
 
@@ -164,7 +164,7 @@ async def test_read_writes_through_its_row(tmp_path):
     assert row.result_kind == "read"
     assert row.parent_tool_call_id == "turn-3/call_r"
     assert row.acp_payload["path"] == str(target)
-    assert row.acp_payload["text"] == "1→hello"
+    assert row.acp_payload["text"] == "1│hello"
     assert row.emitted == 0
 
 
@@ -799,13 +799,13 @@ async def test_read_newline_only_file_counts_its_one_empty_line(tmp_path):
     """shown is a FIELD, not len(content.splitlines()): a window holding a
     single empty line has content "", which splitlines() counts as zero — so
     a newline-only file reported lines=1 shown=0 truncated=True while .text
-    still rendered "1→"."""
+    still rendered "1│"."""
     target = tmp_path / "nl.txt"
     target.write_text("\n")
     r = await fs("read", str(target))
     assert (r.lines, r.offset, r.shown, r.truncated) == (1, 1, 1, False)
     assert r.content == ""
-    assert r.text == "1→"
+    assert r.text == "1│"
 
 
 @pytest.mark.asyncio
@@ -836,7 +836,7 @@ async def test_read_normalizes_line_endings(tmp_path):
     target.write_bytes(b"one\r\ntwo\r\n")
     r = await fs("read", str(target))
     assert r.content == "one\ntwo"
-    assert r.text == "1→one\n2→two"
+    assert r.text == "1│one\n2│two"
     assert (r.lines, r.shown) == (2, 2)
 
 
@@ -845,7 +845,7 @@ async def test_read_caps_a_long_line_in_text_but_not_in_content(tmp_path):
     target = tmp_path / "long.txt"
     target.write_text("x" * 5000 + "\n")
     r = await fs("read", str(target))
-    assert r.text == "1→" + "x" * 2000 + "... [line truncated]"
+    assert r.text == "1│" + "x" * 2000 + "... [line truncated]"
     assert r.content == "x" * 5000
 
 

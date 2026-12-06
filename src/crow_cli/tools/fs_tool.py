@@ -34,7 +34,7 @@ client, and crow.db holds every preimage. The operation's own row is the
 summary — pattern, rewrite string, counts.
 
 Images are refused politely: reading a png as text is never what the caller
-meant, and vision(mode="file") is.
+meant, and vision.file(path) is.
 """
 
 from __future__ import annotations
@@ -225,7 +225,7 @@ def _read(path: Path, offset: int, limit: int) -> FileResult:
         raise FsError(f"Not a regular file: {path} — nothing to read as text")
     if path.suffix.lower() in _IMAGE_EXTS:
         raise FsError(
-            f"{path} is an image — vision(mode='file', path={str(path)!r}) sees it,"
+            f"{path} is an image — vision.file(path={str(path)!r}) sees it,"
             " reading its bytes as text cannot"
         )
     size = path.stat().st_size

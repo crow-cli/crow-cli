@@ -172,7 +172,7 @@ async def test_vision_writes_through_from_kernel(mcp_app, tmp_path):
     assert cv2.imwrite(str(src), frame)
 
     code = (
-        f"r = await vision(mode='file', path={str(src)!r})\n"
+        f"r = await vision.file(path={str(src)!r})\n"
         "print(r.mime, r.width, r.height)"
     )
     async with Client(mcp_app) as client:

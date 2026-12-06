@@ -148,7 +148,7 @@ kernel. Trust these contracts:
   `run` blocks; `start` detaches to a log and returns `.pid`/`.log` — use it
   for anything that outlives the cell, never `nohup cmd &`. Spawned ≠ ready.
 * `rlm(...)` — blocking delegation; give the containing cell a large timeout.
-* `vision(...)` — bring an image into the conversation.
+* `vision.file(path)` / `vision.webcam(device_index)` — bring an image into the conversation.
 * `reload()` — refresh Crow tool modules without resetting the kernel.
 * `sg()` — ast_grep_py helper subtool.
 
