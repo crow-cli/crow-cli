@@ -277,6 +277,58 @@ def test_finish_without_delivery_closes_the_row_alone(tmp_path):
     assert finish_task(engine, "task-1", result="x", deliver=False) is False
 
 
+def test_stale_generation_cannot_claim_the_trunk_mailbox(tmp_path):
+    """Regression (the task-24 wake misroute): a trunk mailbox is keyed by the
+    bare session id, shared by every generation. After compaction/restart two
+    processes can hold drivers for the SAME session — the stale one still
+    running a pre-compaction turn, the head one holding the live conversation.
+    The stale driver's consult must NOT claim the wake: it would inject the
+    delivery into the old agent's history while the head never sees it. The
+    row stays pending for the head generation."""
+    from crow_cli.memory.ids import build_agent_id
+    from crow_cli.memory.writes import claim_deliveries, create_agent
+
+    uri = _uri(tmp_path)
+    stale = get_engine(uri)   # old process, pre-compaction generation
+    head = get_engine(uri)    # current process, post-compaction generation
+    create_agent(stale, agent_id=build_agent_id("s", 2, 1), session_id="s", agent_idx=2)
+    create_agent(head, agent_id=build_agent_id("s", 3, 1), session_id="s", agent_idx=3)
+
+    launch_task(head, task_id="task-24", owner_session="s", kind="watch")
+    finish_task(head, "task-24", result="exited 1", content="[task-24: process exited 1]")
+
+    # The stale generation claims nothing; the mail stays pending.
+    assert claim_deliveries(stale, "s", agent_id=build_agent_id("s", 2, 1)) == []
+    assert [d.task_id for d in pending_deliveries(head, "s")] == ["task-24"]
+    # Even a high-only consult cannot steal it.
+    assert claim_deliveries(stale, "s", "high", agent_id=build_agent_id("s", 2, 1)) == []
+
+    # The head generation claims it exactly once.
+    claimed = claim_deliveries(head, "s", agent_id=build_agent_id("s", 3, 1))
+    assert [d["task_id"] for d in claimed] == ["task-24"]
+    assert pending_deliveries(head, "s") == []
+
+
+def test_generation_guard_does_not_touch_fork_mailboxes(tmp_path):
+    """A fork's mailbox is keyed by its FULL agent_id — already generation-
+    pinned — so the guard must leave it claimable no matter what the trunk
+    head is."""
+    from crow_cli.memory.ids import build_agent_id
+    from crow_cli.memory.writes import claim_deliveries, create_agent
+
+    engine = get_engine(_uri(tmp_path))
+    fork_id = build_agent_id("s", 1, 2)
+    create_agent(engine, agent_id=build_agent_id("s", 1, 1), session_id="s", agent_idx=1)
+    create_agent(engine, agent_id=build_agent_id("s", 4, 1), session_id="s", agent_idx=4)
+    create_agent(engine, agent_id=fork_id, session_id="s", agent_idx=1, fork_idx=2)
+
+    launch_task(engine, task_id="task-1", owner_session=fork_id)
+    finish_task(engine, "task-1", result="a", content="for the fork")
+
+    claimed = claim_deliveries(engine, fork_id, agent_id=fork_id)
+    assert [d["content"] for d in claimed] == ["for the fork"]
+
+
 def test_owner_tasks_spans_statuses_in_launch_order(tmp_path):
     """``running_tasks`` answers "what am I waiting on"; ``owner_tasks``
     answers "what have I ever set going" — the question a bare task_read()

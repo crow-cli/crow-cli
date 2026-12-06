@@ -109,7 +109,8 @@ async def consult_deliveries(
     breakpoint; lows stay pending for end of turn.
     """
     deliveries = claim_deliveries(
-        engine, session_id, "high" if high_only else None
+        engine, session_id, "high" if high_only else None,
+        agent_id=session.agent_id,
     )
     if not deliveries:
         return False

@@ -51,7 +51,10 @@ async def consult(
     model is about to respond to something the user did not type, and a
     conversation that hides its own inputs cannot be followed or replayed.
     """
-    deliveries = claim_deliveries(engine, emitter.session_id, "high" if high_only else None)
+    deliveries = claim_deliveries(
+        engine, emitter.session_id, "high" if high_only else None,
+        agent_id=session.agent_id,
+    )
     if not deliveries:
         return False
     for d in deliveries:

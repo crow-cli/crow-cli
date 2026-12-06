@@ -301,7 +301,7 @@ def mark_delivered(engine, delivery_ids: list[int]) -> None:
 
 
 def claim_deliveries(
-    engine, session_id: str, priority: str | None = None
+    engine, session_id: str, priority: str | None = None, *, agent_id: str | None = None
 ) -> list[dict]:
     """Atomically drain the mailbox, claiming each row EXACTLY ONCE.
 
@@ -312,6 +312,15 @@ def claim_deliveries(
     same holds at row level, even across machines. With priority set, only
     matching rows are claimed (the mid-turn breakpoint takes highs and
     leaves lows pending for end of turn). Returns dicts in arrival order.
+
+    ``agent_id`` guards the claim by GENERATION. A trunk mailbox is keyed by
+    the bare session id, which every generation of the session shares — so a
+    stale driver (an old process still running a pre-compaction turn) would
+    otherwise claim mail addressed to the session's CURRENT agent and inject
+    it into the wrong history (the task-24 wake misroute). With agent_id set,
+    a trunk claimer only claims when its agent_idx is the DB head; a stale
+    one claims nothing and the row stays pending for the head. Fork mailboxes
+    are keyed by the full agent_id and so are already generation-pinned.
     """
     sql = (
         "UPDATE task_deliveries "
@@ -322,6 +331,14 @@ def claim_deliveries(
     if priority is not None:
         sql += " AND priority = :priority"
         params["priority"] = priority
+    if agent_id is not None:
+        _, claim_idx, fork_idx = parse_agent_id(agent_id)
+        if fork_idx == 1:
+            sql += (
+                " AND :claim_idx >= (SELECT COALESCE(MAX(agent_idx), :claim_idx)"
+                " FROM agents WHERE session_id = :sid AND fork_idx = 1)"
+            )
+            params["claim_idx"] = claim_idx
     sql += " RETURNING id, task_id, priority, content"
     with engine.begin() as conn:
         rows = conn.execute(text(sql), params).fetchall()
