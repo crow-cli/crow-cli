@@ -201,7 +201,7 @@ def run_agent2(
     costs ~1.15s to import; ``agent2.main`` pulls
     ``acp.experimental.v2.schema`` — six thousand lines of pydantic — for
     another ~0.36s. At module scope every invocation pays that, including
-    ``crow-cli --help`` and ``crow-cli mcp2 --list-tools``.
+    ``crow-cli --help`` and ``crow-cli mcp --list-tools``.
     """
     from crow_cli.agent2.main import main as agent2_main
 
@@ -232,84 +232,32 @@ def run_mcp(
     ),
     host: str = typer.Option("127.0.0.1", "--host", help="bind address for the HTTP transport"),
     port: int = typer.Option(2769, "--port", help="port for the HTTP transport"),
-    include_tools: list[str] = typer.Option(
-        None,
-        "--include-tools",
-        metavar="TOOLS",
-        help="Allowlist of tools to serve, comma-separated and/or repeated. "
-        "Defaults to ALL of them — exclude a tool by not listing it.",
-    ),
-    list_tools: bool = typer.Option(
-        False,
-        "--list-tools",
-        help="Print the tool names --include-tools accepts and exit.",
-    ),
-):
-    """Serve Crow's MCP tools — stdio child (default) or streamable HTTP.
-
-    Spawn it several times with different --include-tools to get several
-    servers out of this one codebase.
-    """
-    # Lazy import: this module is cheap (it imports no tool group), but the
-    # tools it registers are not — vision pulls opencv. register_tools() only
-    # imports the modules that own the tools actually selected.
-    from crow_cli.mcp import tool_names
-    from crow_cli.mcp.server.main import (
-        ToolSelectionError,
-        resolve_tool_selection,
-        serve,
-    )
-
-    if list_tools:
-        for name in tool_names():
-            typer.echo(name)
-        raise typer.Exit(0)
-
-    try:
-        include = resolve_tool_selection(include_tools)
-    except ToolSelectionError as exc:
-        # Loud and on stderr: stdout is the JSON-RPC stream on stdio transport.
-        typer.secho(f"crow-cli mcp: {exc}", fg="yellow", err=True)
-        raise typer.Exit(2)
-
-    serve(transport, host, port, include_tools=include)
-
-
-@app.command("mcp2")
-def run_mcp2(
-    transport: str = typer.Option(
-        "stdio",
-        "--transport",
-        help="stdio = spawned child (default); http = streamable HTTP service",
-    ),
-    host: str = typer.Option("127.0.0.1", "--host", help="bind address for the HTTP transport"),
-    port: int = typer.Option(2770, "--port", help="port for the HTTP transport"),
     list_tools: bool = typer.Option(
         False,
         "--list-tools",
         help="Print the served tool names and exit.",
     ),
 ):
-    """Serve crow-mcp2 — the ACP v2 agent's MCP tools.
+    """Serve crow's MCP tools — stdio child (default) or streamable HTTP.
 
-    ``execute`` and nothing else: the rest of the v1 surface is reached through
-    subtools ambient in the kernel, so there is no --include-tools here. Spawn
-    it as an agent2 session's MCP server, or run it over HTTP as one kernel
-    host for many sessions.
+    ``execute`` and nothing else: the rest of the agent's surface is reached
+    through subtools ambient in the kernel, so there is no --include-tools.
+    Spawn it as an agent session's MCP server, or run it over HTTP as one
+    kernel host for many sessions.
     """
     # Lazy, and the ORDER is the point. --list-tools answers from the registry
-    # in crow_cli.mcp2, which imports nothing; crow_cli.mcp2.main pulls in
+    # in crow_cli.mcp, which imports nothing; crow_cli.mcp.server.main pulls in
     # fastmcp and the server instance, and serve() then imports the execute
     # tool, which pulls jupyter_client and ipykernel. Importing the runner
     # before the branch would make the cheap question pay for all of it.
-    from crow_cli.mcp2 import tool_names
+    from crow_cli.mcp import tool_names
 
     if list_tools:
         for name in tool_names():
             typer.echo(name)
         raise typer.Exit(0)
 
-    from crow_cli.mcp2.main import serve
+    from crow_cli.mcp.server.main import serve
 
     try:
         serve(transport, host, port)
@@ -317,7 +265,7 @@ def run_mcp2(
         # Loud and on stderr, and an exit code: stdout is the JSON-RPC stream
         # on the stdio transport, and a traceback there is a protocol violation
         # the spawning client would see instead of an error at spawn time.
-        typer.secho(f"crow-cli mcp2: {exc}", fg="yellow", err=True)
+        typer.secho(f"crow-cli mcp: {exc}", fg="yellow", err=True)
         raise typer.Exit(2)
 
 

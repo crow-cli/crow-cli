@@ -17,7 +17,6 @@ import re
 from collections.abc import Generator
 from pathlib import Path
 
-from crow_cli.mcp.server.app import mcp
 
 # Similarity thresholds for block anchor fallback matching
 SINGLE_CANDIDATE_SIMILARITY_THRESHOLD = 0.0
@@ -396,70 +395,3 @@ def replace(
     return new_content
 
 
-@mcp.tool
-async def edit(
-    file_path: str,
-    old_string: str,
-    new_string: str,
-    replace_all: bool = False,
-) -> str:
-    """Performs string replacements in files with nine levels of fuzzy matching fallback. Still be as precise as possible and use edit tool instead of sed.
-
-    Usage:
-    - The file_path parameter must be an absolute path
-    - You must read the file first before editing and pay attention to whitespace
-    - old_string MUST BE unique - provide more context to make it unique or this will FAIL
-    - Use replace_all=true to replace all occurrences (useful for renaming)
-    - Prioritize editing existing files over full rewrites
-
-    Args:
-        file_path: The absolute path to the file to edit
-        old_string: The text to replace (MUST BE UNIQUE IF NOT USING replace_all)
-        new_string: The text to replace it with
-        replace_all: Replace all occurrences (default false)
-
-    Returns:
-        Success message or error message
-    """
-    if old_string == new_string:
-        return "Error: old_string and new_string must be different"
-
-    try:
-        path = _resolve_path(file_path)
-    except ValueError as e:
-        return f"Error: {e}"
-
-    if not path.exists():
-        return f"Error: File does not exist: {path}"
-    if not path.is_file():
-        return f"Error: Path is a directory: {path}"
-
-    # Read current content
-    try:
-        content = path.read_text(encoding="utf-8")
-    except PermissionError:
-        return f"Error: Permission denied: {path}"
-    except OSError as e:
-        return f"Error: Failed to read file: {e}"
-
-    # Perform fuzzy replacement
-    try:
-        new_content = replace(content, old_string, new_string, replace_all)
-    except ValueError as e:
-        return f"Error: {e}"
-
-    # Write back
-    try:
-        path.write_text(new_content, encoding="utf-8")
-    except PermissionError:
-        return f"Error: Permission denied: {path}"
-    except OSError as e:
-        return f"Error: Failed to write file: {e}"
-
-    # Since the `replace` function now accurately determines the match count natively,
-    # we can determine replacements based on `replace_all` logic more cleanly,
-    # but the simplest way is just checking string length changes or just stating success.
-    if replace_all:
-        return f"Successfully made replacements in {path}"
-
-    return f"Successfully edited {path}"

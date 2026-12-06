@@ -4,6 +4,8 @@ meta included). Spawns a real kernel subprocess with crow's interpreter;
 state persists across calls within a session.
 """
 
+import json
+
 import pytest
 from fastmcp import Client
 
@@ -37,7 +39,7 @@ async def _call(mcp_app, code, session_id="test-session", cwd=None, reset=False)
         if reset:
             args["reset"] = True
         result = await client.call_tool("execute", args, meta=meta)
-    return result.content[0].text
+    return json.loads(result.content[0].text)["output"]
 
 
 async def test_schema_hides_context(mcp_app):

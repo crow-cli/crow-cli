@@ -20,7 +20,6 @@ from enum import Enum
 
 from crow_cli.mcp.memory import store
 from crow_cli.mcp.memory.store import Msg
-from crow_cli.mcp.server.app import mcp
 
 
 # ---------------------------------------------------------------------------
@@ -261,7 +260,6 @@ async def _session_records(
 # Tool 1: list_sessions
 # ---------------------------------------------------------------------------
 
-@mcp.tool
 async def list_sessions(limit: int = 50, offset: int = 0, include_forks: bool = False) -> str:
     """List agent sessions, most-recently-active first.
 
@@ -310,7 +308,6 @@ async def list_sessions(limit: int = 50, offset: int = 0, include_forks: bool = 
 # Tool 2: query_memory (cross-session discovery)
 # ---------------------------------------------------------------------------
 
-@mcp.tool
 async def query_memory(
     query: str,
     mode: ContentMode = ContentMode.CONVERSATION,
@@ -369,7 +366,6 @@ async def query_memory(
 # Tool 3: query_session (read/search within one session)
 # ---------------------------------------------------------------------------
 
-@mcp.tool
 async def query_session(
     session_id: str,
     query: str | None = None,

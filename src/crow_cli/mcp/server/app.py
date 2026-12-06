@@ -1,10 +1,13 @@
-"""The FastMCP instance — shared by every tool module.
+"""The FastMCP instance — the single crow MCP server.
 
-Lives in its own leaf module so a single tool facade (e.g. the memory
-telemetry tools, also surfaced directly on the CLI) can be imported
-without registering — and paying the import cost of — every other tool
-group (vision pulls opencv). server/main.py imports this AND every tool
-module to build the full server.
+One tool is served over MCP: ``execute``, the persistent IPython kernel. The
+rest of the agent's surface (fs, web, memory, vision, rlm, task) lives as
+subtools ambient inside that kernel, reached in-cell rather than over MCP, so
+a spawned agent is handed ``execute`` and nothing else.
+
+Lives in its own leaf module so a single facade (e.g. the memory telemetry
+functions, also surfaced directly on the CLI) can be imported without paying
+the import cost of the kernel (jupyter_client, ipykernel, the subtool package).
 """
 
 from fastmcp import FastMCP
@@ -14,24 +17,16 @@ from crow_cli.mcp.server.memtrim import MemoryTrimMiddleware
 mcp = FastMCP(
     name="crow-mcp",
     instructions="""
-        A comprehensive MCP server for coding agent tools, including:
-            - read
-            Read file contents with line numbering.
+        The crow agent tool surface.
 
-            - write
-            Write content to files, creating or overwriting.
+            - execute
+            Run one cell in this session's persistent IPython kernel. Output
+            arrives twice: as raw terminal bytes for the client to render, and
+            as ANSI-stripped text for the model.
 
-            - edit
-            Edit files with fuzzy string matching.
-
-            - terminal
-            Execute bash commands in a shell session.
-
-            - web_fetch
-            Fetch and parse web pages.
-
-            - web_search
-            Search the web via SearXNG.
+        File, web, memory, vision and delegation work happens through the
+        subtools ambient in the kernel (fs, web, memory, vision, rlm), not
+        through separate MCP tools.
     """,
 )
 

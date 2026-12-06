@@ -3,6 +3,8 @@ crow_cli.tools ambient via the prelude, and the in-kernel subtool register
 captures calls made inside cells for the server-side drain.
 """
 
+import json
+
 import pytest
 from fastmcp import Client
 
@@ -34,7 +36,7 @@ async def _call(mcp_app, code, session_id="prelude-test", reset=False, prelude_p
         if prelude_path:
             args["prelude_path"] = prelude_path
         result = await client.call_tool("execute", args, meta=meta)
-    return result.content[0].text
+    return json.loads(result.content[0].text)["output"]
 
 
 async def test_prelude_path_replaces_builtin_prelude(mcp_app, tmp_path):
@@ -188,7 +190,7 @@ async def test_vision_writes_through_from_kernel(mcp_app, tmp_path):
             },
         )
     assert result.is_error is False
-    text = result.content[0].text
+    text = json.loads(result.content[0].text)["output"]
     assert text.strip() == "image/png 64 48"
 
     blobs = list(images_dir.iterdir())
@@ -215,7 +217,7 @@ async def test_output_capped(mcp_app):
             meta={"session_id": "prelude-test"},
         )
     assert result.is_error is False
-    text = result.content[0].text
+    text = json.loads(result.content[0].text)["output"]
     assert len(text) < 30_000
     assert "chars elided" in text
     assert text.startswith("AAAA")
@@ -229,22 +231,26 @@ async def test_reload_is_ambient_on_start(mcp_app):
     assert out.strip() == "crow_cli.tools crow_cli.tools.edit_tool"
 
 
-async def test_a_v1_kernel_does_not_get_the_task_family(mcp_app):
-    """PRELUDE binds _LAZY and stops there; _LAZY_V2 is the v2 kernel's alone.
+async def test_the_execute_kernel_is_v2_and_gets_the_task_family(mcp_app):
+    """Post-consolidation there is ONE execute kernel and it is v2: PRELUDE_V2
+    runs ``reload(v2=True)``, so _IS_V2 is set and the whole _LAZY_V2 set
+    (task / goal_* / wake_*) is ambient in the kernel's user namespace. The old
+    v1/v2 split — and the v1 kernel this test used to guard — is gone.
 
-    The split is a collision, not a protocol: v1 already ships `task` as an MCP
-    tool served from the agent process, so a v1 kernel with a `task` subtool as
-    well would have two launchers minting ids off the same global counter and
-    writing the same two tables. Guarded here because merging them back is a
-    one-character edit (`reload(v2=True)` in PRELUDE) and nothing else in the
-    suite would notice.
+    ``ns = dir()`` is captured OUTSIDE the generator expression: a bare
+    ``dir()`` inside a genexp reads the genexp's own scope, not the kernel
+    namespace, and would silently report every name absent.
     """
     out = await _call(
         mcp_app,
         "import crow_cli.tools as T\n"
-        "print(T._IS_V2, sorted(n for n in T._LAZY_V2 if n in dir()))",
+        "ns = dir()\n"
+        "print(T._IS_V2, sorted(n for n in T._LAZY_V2 if n in ns))",
     )
-    assert out.strip() == "False []"
+    assert out.strip() == (
+        "True ['goal_blocked', 'goal_done', 'goal_reset', 'goal_start',"
+        " 'task', 'task_cancel', 'task_read', 'task_send', 'wake_in', 'wake_on']"
+    )
 
 
 async def test_reload_re_executes_and_purges_the_facade_cache(mcp_app):
@@ -341,7 +347,7 @@ async def test_reload_preserves_the_identity_rail(mcp_app, tmp_path):
             },
         )
     assert result.is_error is False, result.content
-    lines = result.content[0].text.strip().splitlines()
+    lines = json.loads(result.content[0].text)["output"].strip().splitlines()
     assert lines[0] == f"True turn-9/call_r True {images_dir}"
     assert lines[1] == "1"
 
@@ -417,7 +423,7 @@ async def test_memory_is_ambient_and_reads_the_injected_database(mcp_app, tmp_pa
             },
         )
     assert result.is_error is False, result.content
-    assert result.content[0].text.strip().splitlines() == [
+    assert json.loads(result.content[0].text)["output"].strip().splitlines() == [
         "crow_cli.tools.memory_tool",
         "sessions 1 1 ['sess-mem']",
         "True True",
@@ -469,7 +475,7 @@ async def test_rlm_depth_rides_the_prologue_and_survives_a_reload(mcp_app, tmp_p
             },
         )
     assert result.is_error is False, result.content
-    assert result.content[0].text.strip() == "1 1 1"
+    assert json.loads(result.content[0].text)["output"].strip() == "1 1 1"
 
 
 async def test_a_caller_that_sends_no_depth_is_depth_zero(mcp_app):

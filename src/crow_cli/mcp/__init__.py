@@ -1,63 +1,35 @@
-"""crow_cli.mcp — MCP tools facade.
+"""crow_cli.mcp — the crow MCP server.
 
-Attributes resolve LAZILY (PEP 562): importing the package stays cheap, and
-a single tool facade (e.g. memory telemetry, also surfaced on the CLI) can
-be pulled without registering — and paying the import cost of — every other
-tool group. Accessing any name below loads its module on demand.
+One tool is served over MCP: ``execute``, the persistent IPython kernel. The
+rest of the agent's surface (fs, web, memory, vision, rlm, task) lives as
+subtools ambient inside that kernel, reached in-cell rather than over MCP.
+
+The shared engines the subtools and CLI build on also live here: the editor
+replacement engine (:mod:`crow_cli.mcp.editor.main`), the memory store and
+query functions (:mod:`crow_cli.mcp.memory`), and the memory-trim middleware
+(:mod:`crow_cli.mcp.server.memtrim`).
 """
 
-_LAZY = {
-    "capture_webcam": ("crow_cli.mcp.vision.main", "capture_webcam"),
-    "edit": ("crow_cli.mcp.editor.main", "edit"),
-    "execute": ("crow_cli.mcp.execute.main", "execute"),
-    "list_sessions": ("crow_cli.mcp.memory.main", "list_sessions"),
-    "mcp": ("crow_cli.mcp.server.app", "mcp"),
-    "query_memory": ("crow_cli.mcp.memory.main", "query_memory"),
-    "query_session": ("crow_cli.mcp.memory.main", "query_session"),
-    "read": ("crow_cli.mcp.read.main", "read"),
-    "read_image_file": ("crow_cli.mcp.vision.main", "read_image_file"),
-    "task": ("crow_cli.mcp.task.main", "task"),
-    "terminal": ("crow_cli.mcp.terminal", "terminal"),
-    "web_fetch": ("crow_cli.mcp.web_fetch", "web_fetch"),
-    "web_search": ("crow_cli.mcp.web_search", "web_search"),
-    "write": ("crow_cli.mcp.write.main", "write"),
-}
+# Tool name -> the module whose IMPORT registers that tool. Registration is the
+# ``@mcp.tool`` decorator running at module scope, so this dict is the whole
+# mechanism and the one source of truth for "which tools exist": ``crow-cli
+# mcp --list-tools`` prints it and :func:`crow_cli.mcp.server.main.register_tools`
+# imports it. Adding a tool here is what makes it served.
+#
+# One entry, and one entry by design. Everything else the agent needs (fs, web,
+# memory, vision, rlm, task) is a subtool ambient inside the kernel, reached
+# in-cell rather than over MCP, so the surface does not grow. Which is also why
+# there is no ``--include-tools``: an allowlist over one tool has nothing to
+# allow.
+TOOL_MODULES = {"execute": "crow_cli.mcp.execute.main"}
 
-__all__ = [*list(_LAZY), "tool_modules", "tool_names"]
-
-
-def tool_modules() -> dict[str, str]:
-    """Tool name -> the module whose IMPORT registers that tool.
-
-    ``_LAZY`` above already is that registry — it exists so one facade can be
-    pulled without paying for every other tool group — so this is it minus the
-    server instance, which is not a tool. Importing the named module runs its
-    ``@mcp.tool`` decorators; that is the whole registration mechanism.
-
-    One source of truth for "which tools exist". ``crow-cli mcp --list-tools``,
-    ``--include-tools`` validation, the selective import in
-    ``server.main.register_tools`` and the registration smoke test all read
-    this, so adding a tool here is what makes it selectable.
-    """
-    return {name: module for name, (module, _attr) in _LAZY.items() if name != "mcp"}
+__all__ = ["TOOL_MODULES", "tool_names"]
 
 
 def tool_names() -> list[str]:
-    """Every servable tool name, sorted. Reads the registry, imports nothing."""
-    return sorted(tool_modules())
+    """Every servable tool name, sorted. Reads the registry, imports nothing.
 
-
-def __getattr__(name):
-    try:
-        module_name, attr = _LAZY[name]
-    except KeyError:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    import importlib
-
-    value = getattr(importlib.import_module(module_name), attr)
-    globals()[name] = value  # cache so the lookup happens once
-    return value
-
-
-def __dir__():
-    return sorted(set(globals()) | set(_LAZY))
+    Importing nothing is the point: ``--list-tools`` answers without paying for
+    jupyter_client, ipykernel or the subtool package.
+    """
+    return sorted(TOOL_MODULES)
