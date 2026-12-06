@@ -216,7 +216,7 @@ class TestPreludeV2:
         target = tmp_path / "f.txt"
         target.write_text("hello\n")
         out = await _call(
-            f"r = await fs('read', {str(target)!r})\nprint('hello' in r.text)"
+            f"r = await fs.read({str(target)!r})\nprint('hello' in r.text)"
         )
         assert out["output"].strip() == "True"
 

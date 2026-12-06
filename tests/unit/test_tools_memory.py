@@ -276,7 +276,7 @@ def _row(frame, **where):
 async def test_list_sessions_is_most_recently_active_first(db):
     """The whole reason list exists: not "every session ever" but the ones
     that were just being worked on, with enough of each to recognize it."""
-    r = await memory("list")
+    r = await memory.list()
     assert isinstance(r, MemoryResult) and r
     assert r.df.columns == SESSION_COLS
     assert r.df["session_id"].to_list() == ["alpha-one", "beta-two", "gamma-empty"]
@@ -301,7 +301,7 @@ async def test_list_sessions_a_session_that_never_spoke(db):
     """coalesce(max(m.created_at), max(a.created_at)): a session with no
     messages still has an age, and NULLs sort differently on the two
     backends."""
-    r = await memory("list")
+    r = await memory.list()
     row = _row(r.df, session_id="gamma-empty")
     assert (row["msgs"], row["agents"]) == (0, 1)
     assert row["last_activity"] == "2026-07-01T00:00:00+00:00"
@@ -311,7 +311,7 @@ async def test_list_sessions_a_session_that_never_spoke(db):
 
 @pytest.mark.asyncio
 async def test_list_sessions_limit_keeps_total(db):
-    r = await memory("list", limit=1)
+    r = await memory.list(limit=1)
     assert r.n_rows == 1 and r.total == 3
     assert r.df["session_id"].to_list() == ["alpha-one"]
     # "1 of 3" is what tells the model to raise the limit; "1" is not.
@@ -323,8 +323,8 @@ async def test_list_sessions_include_forks_counts_them(db):
     """A fork reads the trunk's prefix, it does not copy it — so folding
     forks in adds exactly what the fork itself said, and changes which
     message is last."""
-    trunk = await memory("list")
-    forks = await memory("list", include_forks=True)
+    trunk = await memory.list()
+    forks = await memory.list(include_forks=True)
     assert _row(trunk.df, session_id="alpha-one")["msgs"] == 7
     row = _row(forks.df, session_id="alpha-one")
     assert (row["msgs"], row["agents"]) == (8, 3)
@@ -344,7 +344,7 @@ async def test_text_cuts_the_stamp_but_the_frame_keeps_it(db):
     and the rendering trims. The table width is pinned because polars wraps a
     cell to the width its column got, and at the default budget a 19-char
     stamp is two wrapped lines."""
-    r = await memory("list")
+    r = await memory.list()
     assert r.df["last_activity"][0] == "2026-09-01T07:00:00+00:00"
     with pl.Config(tbl_width_chars=200):
         assert "2026-09-01T07:00:00" in r.text
@@ -359,7 +359,7 @@ async def test_list_messages_are_the_tail_in_chronological_order(db):
     """DESC + LIMIT is how you ask for the LAST n, and the frame is reversed
     back: a transcript that arrives newest-first is wrong everywhere it is
     used."""
-    r = await memory("list", session_id="alpha-one")
+    r = await memory.list(session_id="alpha-one")
     assert r.df.columns == MESSAGE_COLS
     assert r.subject == "alpha-one"
     assert r.n_rows == 7 == r.total
@@ -383,7 +383,7 @@ async def test_list_messages_are_the_tail_in_chronological_order(db):
 
 @pytest.mark.asyncio
 async def test_list_messages_limit_is_the_last_n_not_the_first_n(db):
-    r = await memory("list", session_id="alpha-one", limit=3)
+    r = await memory.list(session_id="alpha-one", limit=3)
     assert r.n_rows == 3 and r.total == 7
     assert r.df["id"].to_list() == [db["reasoned"], db["compact"], db["compacted"]]
     assert r.text.startswith("alpha-one — 3 row(s) of 7 matching")
@@ -393,17 +393,16 @@ async def test_list_messages_limit_is_the_last_n_not_the_first_n(db):
 async def test_list_messages_roles_are_pushed_into_the_query(db):
     """Filtering the frame afterwards would leave fewer rows than the limit
     asked for; total has to respect the filter too, or it lies."""
-    users = await memory("list", session_id="alpha-one", roles=("user",))
+    users = await memory.list(session_id="alpha-one", roles=("user",))
     assert users.df["id"].to_list() == [db["question"], db["compact"]]
     assert users.n_rows == 2 == users.total
 
     # A string is a sequence of characters, not of roles.
-    assistants = await memory("list", session_id="alpha-one", roles="assistant")
+    assistants = await memory.list(session_id="alpha-one", roles="assistant")
     assert assistants.df["id"].to_list() == [db["call"], db["reasoned"], db["compacted"]]
     assert assistants.total == 3
 
-    both = await memory(
-        "list", session_id="alpha-one", roles=["system", "tool"], limit=10
+    both = await memory.list(session_id="alpha-one", roles=["system", "tool"], limit=10
     )
     assert both.df["role"].to_list() == ["system", "tool"]
     assert both.total == 2
@@ -411,7 +410,7 @@ async def test_list_messages_roles_are_pushed_into_the_query(db):
 
 @pytest.mark.asyncio
 async def test_list_messages_include_forks_adds_only_what_the_fork_said(db):
-    r = await memory("list", session_id="alpha-one", include_forks=True)
+    r = await memory.list(session_id="alpha-one", include_forks=True)
     assert r.n_rows == 8 == r.total
     last = r.df.row(-1, named=True)
     assert last["id"] == db["fork"]
@@ -423,7 +422,7 @@ async def test_list_messages_include_forks_adds_only_what_the_fork_said(db):
 async def test_list_messages_calls_column_carries_the_unindexed_row(db):
     """An assistant message that only calls tools has no content: without a
     calls column, 21% of the live database prints as blank rows."""
-    r = await memory("list", session_id="alpha-one")
+    r = await memory.list(session_id="alpha-one")
     row = _row(r.df, id=db["call"])
     assert (row["chars"], row["text"], row["role"]) == (0, "", "assistant")
     assert row["calls"].startswith(
@@ -440,7 +439,7 @@ async def test_list_messages_calls_column_carries_the_unindexed_row(db):
 async def test_list_messages_fold_reasoning_into_text(db):
     """message_text() is content + reasoning, and `chars` counts what `text`
     holds — the same extraction the FTS index is built from."""
-    r = await memory("list", session_id="alpha-one")
+    r = await memory.list(session_id="alpha-one")
     row = _row(r.df, id=db["reasoned"])
     assert row["text"] == f"{REASONED}\n{THINKING}"
     assert row["chars"] == len(REASONED) + 1 + len(THINKING)
@@ -451,10 +450,10 @@ async def test_a_long_message_is_whole_in_the_frame_and_cut_in_the_snippet(db):
     """The frame keeps the message — it is the artifact. The sessions frame's
     last_text is a recognition snippet, because a list of sessions that
     printed whole messages would be unreadable."""
-    messages = await memory("list", session_id="beta-two")
+    messages = await memory.list(session_id="beta-two")
     assert _row(messages.df, id=db["long"])["chars"] == len(LONG)
 
-    snippet = _row((await memory("list")).df, session_id="beta-two")["last_text"]
+    snippet = _row((await memory.list()).df, session_id="beta-two")["last_text"]
     assert snippet == " ".join(LONG.split())[:200] + "…"
     assert len(snippet) == 201
 
@@ -464,19 +463,19 @@ async def test_list_messages_unknown_session_raises(db):
     """A typo'd session id and a session that said nothing look identical in
     an empty frame, and the first one is a caller bug."""
     with pytest.raises(MemoryToolError) as exc:
-        await memory("list", session_id="alpha-1")
+        await memory.list(session_id="alpha-1")
     assert "no session or fork 'alpha-1'" in str(exc.value)
     # ...and the way out is named in the same breath.
-    assert "memory('list')" in str(exc.value)
+    assert "memory.list()" in str(exc.value)
 
 
 @pytest.mark.asyncio
 async def test_list_messages_resolves_a_wire_agent_id(db):
     """A fork's wire id IS its agent_id, and rlm hands that back as
-    RlmResult.session_id — so memory("list", session_id=…) resolves it and
+    RlmResult.session_id — so memory.list(session_id=…) resolves it and
     scopes to exactly that fork. This is the documented async-delegation
     collection path; before the dual-identity fix it raised "no session …"."""
-    r = await memory("list", session_id="alpha-one-1-2")
+    r = await memory.list(session_id="alpha-one-1-2")
     assert r.total == 1 and r.n_rows == 1
     row = r.df.row(0, named=True)
     assert row["fork_idx"] == 2
@@ -486,17 +485,17 @@ async def test_list_messages_resolves_a_wire_agent_id(db):
 @pytest.mark.asyncio
 async def test_list_messages_blank_session_id_raises(db):
     with pytest.raises(MemoryToolError, match="session_id= is blank"):
-        await memory("list", session_id="   ")
+        await memory.list(session_id="   ")
 
 
 @pytest.mark.asyncio
 async def test_limit_zero_is_an_empty_frame_with_its_total(db):
     """How many are there, without paying to fetch any."""
-    sessions = await memory("list", limit=0)
+    sessions = await memory.list(limit=0)
     assert sessions.n_rows == 0 and sessions.total == 3
     assert sessions.df.columns == SESSION_COLS
 
-    messages = await memory("list", session_id="alpha-one", limit=0)
+    messages = await memory.list(session_id="alpha-one", limit=0)
     assert messages.n_rows == 0 and messages.total == 7
     assert messages.df.columns == MESSAGE_COLS
 
@@ -506,7 +505,7 @@ async def test_limit_zero_is_an_empty_frame_with_its_total(db):
 
 @pytest.mark.asyncio
 async def test_search_is_best_first_and_rank_ascends(db):
-    r = await memory("search", "session")
+    r = await memory.search("session")
     assert r.df.columns == SEARCH_COLS
     assert set(r.df["id"].to_list()) == {db["compact"], db["compacted"]}
     ranks = r.df["rank"].to_list()
@@ -522,7 +521,7 @@ async def test_search_has_no_sql_and_no_total(db):
     """search goes through the memory package's FTS seam (dialect SQL lives
     there), and counting every match to report a total is a second expensive
     query nobody asked for."""
-    r = await memory("search", "session")
+    r = await memory.search("session")
     assert r.sql == ""
     assert r.total == 0
 
@@ -531,7 +530,7 @@ async def test_search_has_no_sql_and_no_total(db):
 async def test_search_excerpt_windows_the_match(db):
     """polars shows ~30 chars of a cell: a frame of whole messages would
     print their openings and never the part that matched."""
-    r = await memory("search", "elides")
+    r = await memory.search("elides")
     row = _row(r.df, id=db["long"])
     assert row["excerpt"].startswith("the polars repr elides")
     assert row["excerpt"].endswith("…")
@@ -543,7 +542,7 @@ async def test_search_excerpt_windows_the_match(db):
 @pytest.mark.asyncio
 async def test_search_excerpt_falls_back_token_by_token(db):
     """bm25 ANDs tokens, so the whole query is often not a substring."""
-    r = await memory("search", "middle polars")
+    r = await memory.search("middle polars")
     row = _row(r.df, id=db["long"])
     assert "middle polars" not in row["excerpt"]
     assert "middle" in row["excerpt"]
@@ -551,7 +550,7 @@ async def test_search_excerpt_falls_back_token_by_token(db):
 
 @pytest.mark.asyncio
 async def test_search_sees_reasoning(db):
-    r = await memory("search", "pools")
+    r = await memory.search("pools")
     assert r.n_rows == 1
     row = r.df.row(0, named=True)
     assert row["id"] == db["reasoned"] and row["role"] == "assistant"
@@ -565,11 +564,10 @@ async def test_search_cannot_see_tool_calls_but_sql_can(db):
     rows, 21% of the live database) while the RESULT it produced is indexed
     normally — and a LIKE scan sees everything, which is the documented
     workaround."""
-    assert (await memory("search", "register")).df["id"].to_list() == [db["result"]]
-    assert (await memory("search", "setdefault")).n_rows == 0
+    assert (await memory.search("register")).df["id"].to_list() == [db["result"]]
+    assert (await memory.search("setdefault")).n_rows == 0
 
-    scan = await memory(
-        "sql", "select id, role from messages where data like '%setdefault%'"
+    scan = await memory.sql("select id, role from messages where data like '%setdefault%'"
     )
     assert scan.df["id"].to_list() == [db["call"]]
     assert scan.df["role"].to_list() == ["assistant"]
@@ -580,12 +578,12 @@ async def test_search_scopes_to_a_session(db):
     """Pushed into the WHERE, not filtered after the LIMIT: the old path
     returned the intersection of "best 20 globally" with "in this session",
     which for a common term is usually empty."""
-    inside = await memory("search", "session", session_id="alpha-one")
+    inside = await memory.search("session", session_id="alpha-one")
     assert inside.n_rows == 2
     assert inside.subject == "session in alpha-one"
     assert inside.df["session_id"].unique().to_list() == ["alpha-one"]
 
-    outside = await memory("search", "session", session_id="beta-two")
+    outside = await memory.search("session", session_id="beta-two")
     assert outside.n_rows == 0
     assert outside.df.columns == SEARCH_COLS  # an empty frame keeps its shape
     assert outside.subject == "session in beta-two"
@@ -593,15 +591,15 @@ async def test_search_scopes_to_a_session(db):
 
 @pytest.mark.asyncio
 async def test_search_roles_are_pushed_down(db):
-    r = await memory("search", "session", roles=("user",))
+    r = await memory.search("session", roles=("user",))
     assert r.df["id"].to_list() == [db["compact"]]
     assert r.df["role"].to_list() == ["user"]
 
 
 @pytest.mark.asyncio
 async def test_search_include_forks(db):
-    assert (await memory("search", "zebras")).n_rows == 0
-    r = await memory("search", "zebras", include_forks=True)
+    assert (await memory.search("zebras")).n_rows == 0
+    r = await memory.search("zebras", include_forks=True)
     assert r.n_rows == 1
     row = r.df.row(0, named=True)
     assert (row["id"], row["fork_idx"], row["agent_idx"]) == (db["fork"], 2, 1)
@@ -609,7 +607,7 @@ async def test_search_include_forks(db):
 
 @pytest.mark.asyncio
 async def test_search_limit_is_the_number_of_matches(db):
-    r = await memory("search", "the", limit=2)
+    r = await memory.search("the", limit=2)
     assert r.n_rows == 2
 
 
@@ -619,7 +617,7 @@ async def test_search_limit_is_the_number_of_matches(db):
 @pytest.mark.asyncio
 async def test_sql_runs_the_statement_verbatim(db):
     stmt = "select role, count(*) n from messages group by role order by role"
-    r = await memory("sql", stmt)
+    r = await memory.sql(stmt)
     assert r.subject == stmt and r.sql == stmt
     assert r.df.columns == ["role", "n"]
     assert dict(zip(r.df["role"], r.df["n"])) == {
@@ -635,7 +633,7 @@ async def test_sql_runs_the_statement_verbatim(db):
 async def test_sql_json_column_is_text_and_path_matchable(db):
     """Raw SQL bypasses the ORM's JSON type, so sqlite hands back text —
     which polars can search, and json_path_match can address."""
-    r = await memory("sql", "select id, data from messages order by id")
+    r = await memory.sql("select id, data from messages order by id")
     assert isinstance(r.df["data"][0], str)
     matched = r.df.with_columns(
         pl.col("data").str.json_path_match("$.role").alias("role")
@@ -660,9 +658,7 @@ async def test_sql_write_is_refused_by_the_connection(db):
     """Read-only at the OS level (sqlite's mode=ro), not by inspection of the
     statement — so this is the database refusing, and the message says so."""
     with pytest.raises(MemoryToolError, match="readonly"):
-        await memory(
-            "sql",
-            "insert into prompts(id, name, template, created_at)"
+        await memory.sql("insert into prompts(id, name, template, created_at)"
             " values ('p', 'n', 't', 'now')",
         )
     for stmt in (
@@ -671,7 +667,7 @@ async def test_sql_write_is_refused_by_the_connection(db):
         "drop table messages",
     ):
         with pytest.raises(MemoryToolError, match="readonly"):
-            await memory("sql", stmt)
+            await memory.sql(stmt)
 
 
 @pytest.mark.asyncio
@@ -680,7 +676,7 @@ async def test_sql_syntax_error_names_the_problem(db):
     docs under the actual complaint; the model wrote the statement, it wants
     the complaint."""
     with pytest.raises(MemoryToolError) as exc:
-        await memory("sql", "selct 1")
+        await memory.sql("selct 1")
     assert 'near "selct": syntax error' in str(exc.value)
     assert "\n" not in str(exc.value)
 
@@ -692,20 +688,20 @@ async def test_sql_bind_error_comes_from_the_database_not_sqlalchemy(db):
     ("A value is required for bind parameter 'role'") for a statement the
     database is perfectly capable of complaining about itself."""
     with pytest.raises(MemoryToolError) as exc:
-        await memory("sql", "select * from messages where role = :role")
+        await memory.sql("select * from messages where role = :role")
     assert "Incorrect number of bindings supplied" in str(exc.value)
     assert "bind parameter" not in str(exc.value)
 
 
 @pytest.mark.asyncio
 async def test_sql_a_string_literal_with_a_colon_is_not_a_parameter(db):
-    r = await memory("sql", "select count(*) n from messages where data like '%a:b%'")
+    r = await memory.sql("select count(*) n from messages where data like '%a:b%'")
     assert r.df["n"].to_list() == [0]
 
 
 @pytest.mark.asyncio
 async def test_sql_empty_result_keeps_its_columns(db):
-    r = await memory("sql", "select id, role from messages where id = -1")
+    r = await memory.sql("select id, role from messages where id = -1")
     assert r.n_rows == 0
     assert r.df.columns == ["id", "role"]
 
@@ -713,7 +709,7 @@ async def test_sql_empty_result_keeps_its_columns(db):
 @pytest.mark.asyncio
 async def test_sql_missing_table_names_it(db):
     with pytest.raises(MemoryToolError, match="no such table: nosuchtable"):
-        await memory("sql", "select * from nosuchtable")
+        await memory.sql("select * from nosuchtable")
 
 
 @pytest.mark.asyncio
@@ -727,22 +723,22 @@ async def test_sql_rejects_the_other_modes_arguments(db):
         {"limit": 5},
         {"include_forks": True},
     ):
-        with pytest.raises(MemoryToolError, match="write it into the statement"):
-            await memory("sql", stmt, **kwargs)
+        with pytest.raises(TypeError):
+            await memory.sql(stmt, **kwargs)
 
 
 @pytest.mark.asyncio
 async def test_sql_requires_a_target(db):
     with pytest.raises(MemoryToolError, match="requires target="):
-        await memory("sql")
+        await memory.sql()
     with pytest.raises(MemoryToolError, match="requires target="):
-        await memory("sql", "   ")
+        await memory.sql("   ")
 
 
 @pytest.mark.asyncio
 async def test_subject_is_truncated_in_the_acp_payload_only(db):
     stmt = "select '" + "x" * 300 + "' as s"
-    r = await memory("sql", stmt)
+    r = await memory.sql(stmt)
     assert r.subject == stmt  # the Python object keeps the truth
     assert len(r.acp_payload()["subject"]) == 100
     assert r.acp_payload()["content"] == "text"
@@ -753,31 +749,31 @@ async def test_subject_is_truncated_in_the_acp_payload_only(db):
 
 
 @pytest.mark.asyncio
-async def test_unknown_mode_raises(db):
-    with pytest.raises(MemoryToolError, match="unknown memory mode 'lst'"):
-        await memory("lst")
-    with pytest.raises(MemoryToolError, match="list, search, sql"):
-        await memory("conversation")
+async def test_string_mode_api_is_gone(db):
+    with pytest.raises(TypeError):
+        await memory("sql", "select 1")
+    with pytest.raises(AttributeError):
+        await memory.lst()
 
 
 @pytest.mark.asyncio
 async def test_list_takes_no_target(db):
-    with pytest.raises(MemoryToolError, match="takes no target="):
-        await memory("list", "alpha-one")
+    with pytest.raises(TypeError):
+        await memory.list(target="alpha-one")
 
 
 @pytest.mark.asyncio
 async def test_search_requires_a_target(db):
     with pytest.raises(MemoryToolError, match="requires target="):
-        await memory("search")
+        await memory.search()
     with pytest.raises(MemoryToolError, match="requires target="):
-        await memory("search", "  ")
+        await memory.search("  ")
 
 
 @pytest.mark.asyncio
 async def test_unknown_role_raises(db):
     with pytest.raises(MemoryToolError, match="unknown role 'human'"):
-        await memory("list", session_id="alpha-one", roles=("human",))
+        await memory.list(session_id="alpha-one", roles=("human",))
 
 
 @pytest.mark.asyncio
@@ -785,15 +781,15 @@ async def test_roles_on_a_sessions_list_raises(db):
     """A sessions list has no role column: accepting roles= would be an
     argument the caller cared about, quietly dropped."""
     with pytest.raises(MemoryToolError, match="filters MESSAGES"):
-        await memory("list", roles=("user",))
+        await memory.list(roles=("user",))
 
 
 @pytest.mark.asyncio
 async def test_absurd_limits_raise(db):
     with pytest.raises(MemoryToolError, match="limit must be >= 0"):
-        await memory("list", limit=-1)
+        await memory.list(limit=-1)
     with pytest.raises(MemoryToolError, match="limit must be <= 10000"):
-        await memory("list", limit=99_999)
+        await memory.list(limit=99_999)
 
 
 # --- the cap ---------------------------------------------------------------
@@ -805,7 +801,7 @@ async def test_the_byte_cap_truncates_and_says_so(db, monkeypatch):
     stepping the query, so 499MB of message JSON never has to fit in the
     kernel to be refused."""
     monkeypatch.setattr(MOD, "_MEMORY_BYTES", 400)
-    r = await memory("sql", "select id, data from messages order by id")
+    r = await memory.sql("select id, data from messages order by id")
     assert r.truncated is True
     assert 0 < r.n_rows < 10
     assert "TRUNCATED" in r.text
@@ -817,14 +813,14 @@ async def test_the_first_row_survives_the_cap(db, monkeypatch):
     """One 12.8MB message (the live db's largest) must make a frame with one
     row in it, not an empty one that reads as "no matches"."""
     monkeypatch.setattr(MOD, "_MEMORY_BYTES", 1)
-    r = await memory("sql", "select id, data from messages order by id")
+    r = await memory.sql("select id, data from messages order by id")
     assert r.n_rows == 1 and r.truncated is True
     assert r.df["id"].to_list() == [db["system"]]
 
 
 @pytest.mark.asyncio
 async def test_an_uncapped_query_is_not_truncated(db):
-    r = await memory("sql", "select id, data from messages")
+    r = await memory.sql("select id, data from messages")
     assert r.truncated is False and r.n_rows == 10
 
 
@@ -837,7 +833,7 @@ async def test_no_rail_raises_naming_begin_cell(db):
     execute's prologue sets, and without it the tool says how to set one."""
     clear()
     with pytest.raises(MemoryToolError, match="begin_cell"):
-        await memory("list")
+        await memory.list()
 
 
 @pytest.mark.asyncio
@@ -847,7 +843,7 @@ async def test_a_missing_database_names_its_path(db, tmp_path):
     missing = tmp_path / "never-existed.db"
     begin_cell(session_id="s", parent_tool_call_id="t/c", db_uri=f"sqlite:///{missing}")
     with pytest.raises(MemoryToolError) as exc:
-        await memory("list")
+        await memory.list()
     assert str(missing) in str(exc.value)
     assert "nothing has been remembered yet" in str(exc.value)
 
@@ -864,7 +860,7 @@ async def test_the_engine_is_rebuilt_when_the_uri_changes(db):
     begin_cell(session_id="s", parent_tool_call_id="t/c", db_uri=db.other)
     second = MOD._engine()
     assert second is not first
-    r = await memory("list")
+    r = await memory.list()
     assert r.n_rows == 0 and r.total == 0
 
 
@@ -878,7 +874,7 @@ async def test_reload_keeps_the_cached_engine(db):
     importlib.reload(MOD)
     assert MOD._state["uri"] == db.uri
     assert MOD._engine() is before
-    r = await MOD.memory("list")
+    r = await MOD.memory.list()
     assert r.n_rows == 3
 
 
@@ -887,12 +883,12 @@ async def test_reload_keeps_the_cached_engine(db):
 
 @pytest.mark.asyncio
 async def test_a_call_records_one_row(db):
-    r = await memory("search", "kernel")
+    r = await memory.search("kernel")
     entries = pending()
     assert len(entries) == 1
     e = entries[0]
     assert (e.tool, e.mode, e.status) == ("memory", "search", "completed")
-    assert e.args["target"] == "kernel" and e.args["mode"] == "search"
+    assert e.args["target"] == "kernel" and e.mode == "search"
     assert e.result_kind == "memory"
     assert e.llm_images == []  # rows are never pictures
     assert e.acp_payload == {
@@ -910,7 +906,7 @@ async def test_a_call_records_one_row(db):
 async def test_the_row_is_written_through(db):
     """The table is the queue: rows land at call time and survive a wedged
     kernel, keyed by the parent tool-call id the model cannot forge."""
-    await memory("list", session_id="alpha-one", limit=2)
+    await memory.list(session_id="alpha-one", limit=2)
     rows = _written()
     assert len(rows) == 1
     row = rows[0]
@@ -927,11 +923,11 @@ async def test_a_failed_call_records_the_failure(db):
     """A cell that died halfway still made real calls, and the client
     deserves to see the one that failed. Zero hits is NOT a failure — an
     empty frame is an answer."""
-    await memory("search", "nonexistent-token-xyz")
+    await memory.search("nonexistent-token-xyz")
     assert pending()[0].status == "completed"
 
     with pytest.raises(MemoryToolError):
-        await memory("list", session_id="no-such-session")
+        await memory.list(session_id="no-such-session")
     entries = pending()
     assert len(entries) == 2
     e = entries[-1]

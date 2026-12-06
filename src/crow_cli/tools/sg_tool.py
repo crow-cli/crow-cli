@@ -1,6 +1,6 @@
 """Structural code search — ast-grep as a first-class subtool.
 
-``fs(mode="ast")`` already did this, buried as one of six modes behind a
+``fs.ast()`` already did this, buried as one of six modes behind a
 dispatcher; this is the same engine with its own name in the kernel, because
 a capability that needs a mode string to reach is a capability that does not
 get reached. Reach for it instead of ``search()``/rg whenever the question is
@@ -83,7 +83,7 @@ async def sg(
         The model sees only what the cell PRINTS — ``print(r.text)``, or
         iterate ``r.matches`` for structured use. The client gets the same
         text as a search-kind call. This tool only READS: the structural
-        rewrite lives at ``fs(mode="rewrite")``, which plans the whole tree
+        rewrite lives at ``fs.rewrite()``, which plans the whole tree
         before writing any of it and diffs per file.
     """
     import asyncio

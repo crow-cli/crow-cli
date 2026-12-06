@@ -15,7 +15,7 @@ so the pipe stays open and ``run`` waits for a process that is, by design, never
 going to exit. ``nohup`` changes signal disposition, not file descriptors, so it
 does not help; ``setsid`` changes the session, not the fds, so it does not help
 either. The only fix is to point the child's stdout/stderr somewhere that is not
-the pipe — a file, or DEVNULL — and that is what ``proc("start", ...)`` does.
+the pipe — a file, or DEVNULL — and that is what ``proc.start(...)`` does.
 
 So this module exists to make the two cases impossible to confuse:
 
@@ -64,9 +64,6 @@ _GRACE = 2.0
 
 #: How long to wait for a SIGKILLed group to actually disappear.
 _KILL_GRACE = 3.0
-
-_MODES = ("run", "start", "ps", "log", "wait", "kill")
-
 
 def _root() -> Path:
     """Where the registry and the default logs live.
@@ -266,7 +263,7 @@ async def _run(
             "background process holding the write end, which is what hangs "
             "subprocess.run(capture_output=True) forever. Returning what it had "
             "written. To launch a server or a daemon on purpose, use "
-            "proc('start', ...)."
+            "proc.start(...)."
         )
 
     return ProcResult(
@@ -414,7 +411,7 @@ async def _wait(rec: dict[str, Any], timeout: float) -> ProcResult:
                 ms=int((time.monotonic() - started) * 1000),
                 note=(
                     "still running — wait gave up watching, it did NOT kill "
-                    "anything. proc('kill', pid=…) stops it."
+                    "anything. proc.kill(pid=…) stops it."
                 ),
             )
         await asyncio.sleep(0.25)
@@ -445,143 +442,140 @@ async def _kill(rec: dict[str, Any], sig: str) -> ProcResult:
     )
 
 
-@subtool(tool="proc")
-async def proc(
-    mode: str,
-    cmd: str | None = None,
-    *,
-    cwd: str | None = None,
-    timeout: float | None = None,
-    env: dict[str, str] | None = None,
-    log: str | None = None,
-    pid: int | None = None,
-    tail: int = 200,
-    limit: int | None = None,
-    sig: str = "TERM",
-) -> ProcResult:
-    """Run a command, or launch one that outlives the cell. Returns ProcResult.
+def _workdir(cwd: str | None) -> str | None:
+    workdir = str(Path(cwd).expanduser().resolve()) if cwd else None
+    if workdir and not Path(workdir).is_dir():
+        raise ProcError(f"not a directory: {workdir}")
+    return workdir
+
+
+class Proc:
+    """Run and launch processes from inside the kernel.
 
     THE RULE — a server, a watcher, a build you will check on later, anything
     with ``&`` or ``nohup`` in it, goes through ``start`` and never through
     ``run`` or ``subprocess``:
 
-        r = await proc("start", "python -m http.server 8000")   # returns NOW
+        r = await proc.start("python -m http.server 8000")   # returns NOW
         print(r.pid, r.log)
 
-    ``nohup cmd &`` and ``setsid cmd`` do NOT detach from a captured pipe. The
-    hang is not about signals or sessions, it is about file descriptors: the
-    backgrounded child inherits the pipe's write end, EOF never arrives, and the
-    caller waits forever. ``start`` is the only shape that works, because it
-    points stdout/stderr at a file instead of a pipe. Verified live: a
-    self-daemonizing script under ``subprocess.run(capture_output=True)`` wedged
-    the kernel and needed a reset; the same script under ``proc("start", ...)``
-    returned its pid in milliseconds.
+    ``nohup cmd &`` and ``setsid cmd`` do NOT detach from a captured pipe: the
+    backgrounded child inherits the pipe's write end, EOF never arrives, and
+    the caller waits forever. ``start`` points stdout/stderr at a file instead
+    of a pipe, so it is the only shape that works.
 
-    Args:
-        mode: "run", "start", "ps", "log", "wait" or "kill".
-        cmd: the shell command — required for run and start. Runs through
-            ``/bin/bash -c``, so pipes, redirects and ``&&`` work as usual.
-        cwd: working directory (default: the kernel's cwd). Absolute, or
-            relative to it.
-        timeout: run — seconds before the whole process group is SIGKILLed
-                (default 60). wait — seconds to watch before giving up
-                (default 60); giving up does NOT kill anything. Give the
-                containing execute cell a larger timeout than this, or the
-                cell returns "kernel busy" while proc is still waiting.
-        env: extra environment variables, merged over os.environ.
-        log: start — where stdout+stderr go (appended). Default is a fresh
-            file under /tmp/crow-proc/logs/, and its path comes back as
-            ``.log``. log — the file to tail, if you would rather name the
-            path than the pid.
-        pid: ps/log/wait/kill — which started process. Must be one THIS
-            session started; an unregistered pid raises rather than signalling
-            a stranger (pids get recycled, and the start time is checked).
-        tail: log — how many trailing lines to return (default 200).
-        limit: run — per-stream byte cap (default 400,000). Past the cap the
-            output is drained and discarded, and ``.truncated`` is True.
-        sig: kill — "TERM" (default), "KILL", "INT" or "HUP". TERM goes to the
-            whole group first, and only becomes KILL if the leader survives it.
+    ``run`` waits on the PROCESS, not on pipe EOF, then drains for up to two
+    more seconds — a command that accidentally backgrounds something returns
+    with partial output and a ``.note`` instead of wedging the kernel. That is
+    a safety net, not a licence: use ``start``.
 
-    Returns:
-        ProcResult. ``.text`` is the bounded rendering — print(r) shows it.
-        For code: ``.returncode`` — the exit status, negative for the signal
-        that killed it (a timeout ends in ``-9``), and None only for a process
-        that is still running,
-        ``.stdout`` / ``.stderr`` (run), ``.pid`` / ``.log`` (start),
-        ``.procs`` (ps: dicts of pid/cmd/cwd/log/state/returncode/started),
-        ``.ms``, ``.truncated``, ``.timed_out``, ``.note``, and ``.ok`` —
-        True for a run/wait that exited 0, and for the modes where returning
-        at all is success.
+    ``start`` returns when the child is SPAWNED, not when it is READY. Poll for
+    the program's own readiness signal (a portfile, a line in ``proc.log``, an
+    open port) instead of assuming the next statement can use it.
 
-    Raises:
-        ProcError: unknown mode, missing cmd, a pid this session never
-            started, a recycled pid, or an unreadable log.
-
-    Note:
-        ``run`` waits on the PROCESS, not on pipe EOF, then drains for up to
-        two more seconds. So a command that accidentally backgrounds something
-        returns with its partial output and a ``.note`` explaining what
-        happened, instead of hanging the kernel — the trap is defused even when
-        you fall into it. That is a safety net, not a licence: use ``start``.
-
-        ``start`` returns when the child is SPAWNED, not when it is READY.
-        Observed live: a static file server came back in 0 ms, and the next
-        line — reading the portfile that server writes once its socket is
-        bound — raised FileNotFoundError; the file appeared about a second
-        later. Poll for the program's own readiness signal (a portfile, a line
-        in ``proc("log", pid=…)``, an open port) instead of assuming the next
-        statement can use it. proc deliberately does not guess one for you:
-        only the program knows what ready means.
-
-        A ``run`` that times out has already killed the process group; a
-        ``wait`` that times out has not touched it. ``.timed_out`` is True for
-        both, so read ``.note``.
-
-        The registry is /tmp/crow-proc/<session>.jsonl and survives reload()
-        and a kernel reset, which is the point: a detached process is supposed
-        to outlive the kernel that started it, and so is the ability to find
-        it. Set CROW_PROC_DIR to relocate it (tests do).
+    ``ps`` / ``log`` / ``wait`` / ``kill`` are the lifecycle of what ``start``
+    launched. The registry is /tmp/crow-proc/<session>.jsonl and survives
+    reload() and a kernel reset. Set CROW_PROC_DIR to relocate it (tests do).
 
     Examples:
-        Verified live::
+        r = await proc.run("git --no-pager status --short")
+        print(r.returncode, r.stdout)
 
-            r = await proc("run", "git --no-pager status --short")
-            print(r.returncode, r.stdout)
-
-            r = await proc("run", "uv --project . run pytest -q", timeout=300)
-            print(r.text)                      # exit 0 in 4213 ms + the tail
-
-            r = await proc("start", "python -m http.server 0")
-            print(r.pid, r.log)                # returned immediately
-            while not (await proc("log", pid=r.pid)).stdout.strip():
-                time.sleep(0.2)                # spawned is not ready: wait for the log line
-            r = await proc("ps");      print(r.text)
-            r = await proc("log", pid=r.pid);  print(r.stdout)
-            r = await proc("wait", pid=..., timeout=120)
-            r = await proc("kill", pid=...)
+        r = await proc.start("python -m http.server 0")
+        print(r.pid, r.log)
+        while not (await proc.log(pid=r.pid)).stdout.strip():
+            time.sleep(0.2)
+        r = await proc.ps();    print(r.text)
+        r = await proc.wait(pid=r.pid, timeout=120)
+        r = await proc.kill(pid=r.pid)
     """
-    if mode not in _MODES:
-        raise ProcError(f"unknown proc mode {mode!r} — expected one of {_MODES}")
 
-    if mode in ("run", "start"):
+    @staticmethod
+    @subtool(tool="proc", mode="run")
+    async def run(
+        cmd: str | None = None,
+        *,
+        cwd: str | None = None,
+        timeout: float | None = None,
+        env: dict[str, str] | None = None,
+        limit: int | None = None,
+    ) -> ProcResult:
+        """Run a command and wait for it. Returns ProcResult (.returncode,
+        .stdout/.stderr, .text, .timed_out, .note).
+
+        Args:
+            cmd: the shell command, run through /bin/bash -c (pipes, redirects
+                and && work). Required.
+            cwd: working directory (default: the kernel's cwd).
+            timeout: seconds before the whole process group is SIGKILLed
+                (default 60). Give the containing cell a larger timeout.
+            env: extra environment variables, merged over os.environ.
+            limit: per-stream byte cap (default 400,000); past it output is
+                drained and discarded and .truncated is True.
+
+        Raises:
+            ProcError: missing cmd, or cwd is not a directory.
+        """
         if not cmd:
-            raise ProcError(f"mode={mode!r} requires cmd=")
-        workdir = str(Path(cwd).expanduser().resolve()) if cwd else None
-        if workdir and not Path(workdir).is_dir():
-            raise ProcError(f"not a directory: {workdir}")
-        if mode == "run":
-            return await _run(
-                cmd, workdir, env, float(timeout or _DEFAULT_TIMEOUT),
-                int(limit or _MAX_BYTES),
-            )
-        return await _start(cmd, workdir, env, log)
+            raise ProcError("proc.run requires cmd=")
+        return await _run(
+            cmd, _workdir(cwd), env, float(timeout or _DEFAULT_TIMEOUT),
+            int(limit or _MAX_BYTES),
+        )
 
-    if mode == "ps":
+    @staticmethod
+    @subtool(tool="proc", mode="start")
+    async def start(
+        cmd: str | None = None,
+        *,
+        cwd: str | None = None,
+        env: dict[str, str] | None = None,
+        log: str | None = None,
+    ) -> ProcResult:
+        """Launch a command that outlives the cell; return NOW with .pid/.log.
+
+        Args:
+            cmd: the shell command. Required.
+            cwd: working directory (default: the kernel's cwd).
+            env: extra environment variables, merged over os.environ.
+            log: where stdout+stderr go (appended). Default: a fresh file under
+                /tmp/crow-proc/logs/, returned as .log.
+
+        Raises:
+            ProcError: missing cmd, or cwd is not a directory.
+        """
+        if not cmd:
+            raise ProcError("proc.start requires cmd=")
+        return await _start(cmd, _workdir(cwd), env, log)
+
+    @staticmethod
+    @subtool(tool="proc", mode="ps")
+    async def ps() -> ProcResult:
+        """List the processes THIS session started (.procs: dicts of
+        pid/cmd/cwd/log/state/returncode/started)."""
         return _ps()
 
-    if mode == "log":
+    @staticmethod
+    @subtool(tool="proc", mode="log")
+    async def log(
+        pid: int | None = None,
+        log: str | None = None,
+        tail: int = 200,
+    ) -> ProcResult:
+        """Tail a started process's log (.stdout).
+
+        Args:
+            pid: which started process (must be one THIS session started).
+            log: the log file to tail, if you would rather name the path than
+                the pid. One of pid= or log= is required.
+            tail: how many trailing lines to return (default 200).
+
+        Raises:
+            ProcError: neither pid= nor log=, an unregistered/recycled pid, or
+                an unreadable log.
+        """
         if pid is None and not log:
-            raise ProcError("mode='log' requires pid= or log=")
+            raise ProcError("proc.log requires pid= or log=")
         rec = _find(int(pid)) if pid is not None else None
         path = Path(log).expanduser() if log else Path(rec["log"])
         if not path.exists():
@@ -591,9 +585,38 @@ async def proc(
             stdout=_tail(path, int(tail)),
         )
 
-    if pid is None:
-        raise ProcError(f"mode={mode!r} requires pid=")
-    rec = _find(int(pid))
-    if mode == "wait":
-        return await _wait(rec, float(timeout or _DEFAULT_TIMEOUT))
-    return await _kill(rec, sig)
+    @staticmethod
+    @subtool(tool="proc", mode="wait")
+    async def wait(pid: int | None = None, timeout: float | None = None) -> ProcResult:
+        """Watch a started process until it exits or timeout (does NOT kill).
+
+        Args:
+            pid: which started process. Required.
+            timeout: seconds to watch before giving up (default 60).
+
+        Raises:
+            ProcError: missing pid, or an unregistered/recycled pid.
+        """
+        if pid is None:
+            raise ProcError("proc.wait requires pid=")
+        return await _wait(_find(int(pid)), float(timeout or _DEFAULT_TIMEOUT))
+
+    @staticmethod
+    @subtool(tool="proc", mode="kill")
+    async def kill(pid: int | None = None, sig: str = "TERM") -> ProcResult:
+        """Signal a started process's group.
+
+        Args:
+            pid: which started process. Required.
+            sig: "TERM" (default), "KILL", "INT" or "HUP". TERM goes to the
+                whole group first, and only becomes KILL if the leader survives.
+
+        Raises:
+            ProcError: missing pid, or an unregistered/recycled pid.
+        """
+        if pid is None:
+            raise ProcError("proc.kill requires pid=")
+        return await _kill(_find(int(pid)), sig)
+
+
+proc = Proc

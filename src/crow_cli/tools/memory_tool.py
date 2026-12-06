@@ -1,6 +1,6 @@
 """memory — read-only SQL over the agent's own history, returned as DataFrames.
 
-Use memory("sql", statement). Filtering, grouping, ordering and limiting belong
+Use memory.sql(statement). Filtering, grouping, ordering and limiting belong
 in SQL; print only the evidence needed. Legacy list/search modes remain for
 compatibility. In particular, search uses an FTS language, not literal substring
 matching, and its index does not include tool-call arguments.
@@ -27,7 +27,6 @@ from .register import db_uri as _rail_db_uri
 from .register import subtool
 from .results import _MEMORY_BYTES, MemoryResult, MemoryToolError
 
-_MODES = ("list", "search", "sql")
 _ROLES = ("system", "user", "assistant", "tool")
 
 _SESSIONS_LIMIT = 50
@@ -342,7 +341,7 @@ def _q_messages(
     # The id is a session_id OR a fork's wire agent_id — the same dual
     # identity delegation_tool_call_ids matches, because rlm hands back the
     # fork's wire id (a trunk's wire id IS its bare session id; a fork's is
-    # its agent_id) and memory("list", session_id=…) is the documented way to
+    # its agent_id) and memory.list(session_id=…) is the documented way to
     # collect an async delegation. A typo'd id and a session that said nothing
     # look identical in an empty frame, and the first is a caller bug — so
     # neither matching is an error, the same ruling as a blank web query.
@@ -361,7 +360,7 @@ def _q_messages(
     if not is_session and not is_agent:
         raise MemoryToolError(
             f"no session or fork {session_id!r} in the database —"
-            " memory('list') lists the sessions there are"
+            " memory.list() lists the sessions there are"
         )
     # A bare session_id scopes to the trunk (fork_idx=1) unless include_forks
     # folds the whole session in; a wire agent_id IS one fork, so it scopes to
@@ -488,161 +487,123 @@ def _roles(value: Any) -> tuple[str, ...] | None:
     return roles
 
 
-@subtool(tool="memory")
-async def memory(
-    mode: str,
-    target: str | None = None,
-    session_id: str | None = None,
-    roles: tuple[str, ...] | list[str] | str | None = None,
-    limit: int | None = None,
-    include_forks: bool | None = None,
-):
-    """Query your history with SQL: ``r = await memory("sql", statement)``.
+class Memory:
+    """Query your history. SQL is the primary interface:
+    ``r = await memory.sql(statement)``.
 
-    SQL is the primary interface. Put session/role filters, ordering, joins,
-    and LIMIT in the statement, not in Python keyword arguments. The injected
-    connection selects the right crow.db; do not open a guessed database path.
+    Put session/role filters, ordering, joins and LIMIT in the statement, not
+    in Python keyword arguments. The injected connection selects the right
+    crow.db; do not open a guessed database path. ``memory.list`` and
+    ``memory.search`` are the legacy convenience paths.
 
-    Args:
-        mode: use "sql".
-        target: one SQL statement. No bound parameters; escape a quote inside
-            a SQL string by doubling it (O'Brien -> 'O''Brien').
-        session_id, roles, limit, include_forks: legacy list/search options;
-            leave unset for SQL. Those modes remain for compatibility, not
-            the recommended retrieval path.
+    Returns MemoryResult: .df (polars DataFrame), .n_rows, .sql, .text
+    (bounded rendering), .truncated. Only printed output reaches the model:
+    print(r.df) truncates long cells; to read actual content, select a few
+    rows and print each with r.df.iter_rows(named=True). Never dump all
+    history.
 
-    Returns:
-        MemoryResult: .df (polars DataFrame), .n_rows (returned row count),
-        .sql (executed statement), .text (bounded rendering), .truncated
-        (64MB result cap reached; narrow the query). .total is NOT a SQL
-        match count — use COUNT(*) when you need one.
-
-        Only printed output reaches the model. print(r.df) truncates long
-        cells; to read actual content, select a few rows, then print each
-        content value with r.df.iter_rows(named=True). Never dump all history.
-
-    Retrieval recipe:
-        Know the session? Read its USER messages first, ordered by m.id;
-        user corrections outrank assistant summaries. Then inspect relevant
-        assistant/tool messages. Discovering a session? Query messages joined
-        to agents, with role/date/text filters and a small LIMIT. An empty
-        result means that query matched nothing, not that work never happened.
-
-        For literal text, paths, hyphenated names, and tool-call arguments,
-        scan CAST(m.data AS TEXT): LIKE '%self-improving%' or SQLite's
-        instr(CAST(m.data AS TEXT), 'self-improving') > 0. LIKE treats % and _
-        as wildcards; instr matches a literal, case-sensitive substring.
-        Narrow by session/role/date when possible; a global scan can be costly.
-        Do not send these strings to legacy search: its FTS query language
-        can reject punctuation, even quoted input. The FTS index also omits
-        tool-call arguments; absence from FTS is not absence from memory.
-
-    Core schema (SQLite; discover more with PRAGMA table_info(table_name)):
-        agents: agent_id PK, session_id, agent_idx, fork_idx, cwd,
-            model_identifier, status, created_at. Join messages.agent_id
-            to agents.agent_id. messages has NO session_id column.
-        messages: id PK, agent_id, role, created_at, data (JSON),
-            prompt_tokens, completion_tokens, total_tokens.
-        JSON: json_extract(m.data, '$.content') AS content; also tool_calls,
-            tool_call_id, reasoning_content. Content may itself be a JSON
-            list of text/image blocks, not a plain string.
-        Forks: a.fork_idx=1 is the trunk. Add this filter explicitly if
-            wanted; SQL never hides forks. Compaction generations share a
-            session_id; query the session, not only its newest agent_id.
-        subtool_calls: session_id, agent_id, parent_tool_call_id, tool, mode,
-            args, status, error, created_at — calls made inside execute.
-        Also available: prompts, tasks, task_deliveries, session_tabs.
-        PostgreSQL: use m.data->>'content' instead of json_extract; discover
-            columns through information_schema.columns instead of PRAGMA.
-
-    Examples (SQLite):
-        # Find a literal phrase, including matches in tool-call arguments.
-        r = await memory("sql",
-            "SELECT m.id, a.session_id, m.role FROM messages m "
-            "JOIN agents a ON a.agent_id=m.agent_id "
-            "WHERE m.role='user' AND m.data LIKE '%self-improving%' "
-            "ORDER BY m.id DESC LIMIT 5")
-        print(r.df)
-
-        # Read the user's brief/corrections; replace SESSION with the found id.
-        r = await memory("sql",
-            "SELECT m.id, json_extract(m.data,'$.content') AS content "
-            "FROM messages m JOIN agents a ON a.agent_id=m.agent_id "
-            "WHERE a.session_id='SESSION' AND m.role='user' "
-            "ORDER BY m.id")
-        for row in r.df.iter_rows(named=True):
-            print(row["id"], row["content"])
-
-        # Inspect a matched message in full, not the table's clipped preview.
-        r = await memory("sql", "SELECT data FROM messages WHERE id=123")
-        for row in r.df.iter_rows(named=True):
-            print(row["data"])
-
-    Raises:
-        MemoryToolError: missing/invalid SQL, unsupported arguments, or a
-            write rejected by the read-only connection. This protects crow.db,
-            not the filesystem: the kernel itself is not a sandbox.
+    Retrieval recipe: know the session? Read its USER messages first, ordered
+    by m.id; user corrections outrank assistant summaries. Discovering a
+    session? Query messages joined to agents with role/date/text filters and
+    a small LIMIT. For literal text/paths/tool-call arguments scan
+    CAST(m.data AS TEXT) with LIKE or instr — not legacy search, whose FTS
+    rejects punctuation and omits tool-call arguments. An empty result means
+    the query matched nothing, not that work never happened.
     """
-    if mode not in _MODES:
-        raise MemoryToolError(
-            f"unknown memory mode {mode!r} — expected one of: {', '.join(_MODES)}"
-        )
-    forks = bool(include_forks)
-    target = (target or "").strip()
 
-    if mode == "sql":
-        for name, value in (
-            ("session_id", session_id),
-            ("roles", roles),
-            ("limit", limit),
-            ("include_forks", include_forks),
-        ):
-            if value is not None:
-                raise MemoryToolError(
-                    f"{name}= is for mode='list' and 'search', not 'sql' —"
-                    " write it into the statement"
-                )
+    @staticmethod
+    @subtool(tool="memory", mode="sql")
+    async def sql(target: str | None = None) -> MemoryResult:
+        """Run one read-only SQL statement against crow.db.
+
+        Args:
+            target: the statement. Required. No bound parameters; escape a
+                quote inside a SQL string by doubling it (O'Brien ->
+                'O''Brien'). Filtering, ordering and limiting belong in the
+                statement.
+
+        Raises:
+            MemoryToolError: missing/invalid SQL, or a write rejected by the
+                read-only connection.
+        """
+        target = (target or "").strip()
         if not target:
-            raise MemoryToolError("mode='sql' requires target= — the statement to run")
+            raise MemoryToolError("memory.sql requires target= — the statement to run")
         return await _run(_q_sql, target)
 
-    if target and mode == "list":
-        raise MemoryToolError(
-            "mode='list' takes no target= — it lists sessions, or the messages"
-            " of one when session_id= is given"
-        )
-    if mode == "search" and not target:
-        raise MemoryToolError(
-            "mode='search' requires target= — the words to look for"
-        )
-    if session_id is not None:
-        session_id = session_id.strip()
-        if not session_id:
-            raise MemoryToolError("session_id= is blank")
-    kept = _roles(roles)
-    # A sessions list has no role column to filter, so accepting roles= here
-    # would be an argument quietly ignored — the caller asked for something
-    # and got something else with no signal.
-    if kept is not None and mode == "list" and session_id is None:
-        raise MemoryToolError(
-            "roles= filters MESSAGES, and mode='list' without session_id="
-            " lists sessions — pass session_id= to list a session's messages"
+    @staticmethod
+    @subtool(tool="memory", mode="list")
+    async def list(
+        session_id: str | None = None,
+        roles: tuple[str, ...] | list[str] | str | None = None,
+        limit: int | None = None,
+        include_forks: bool | None = None,
+    ) -> MemoryResult:
+        """List sessions, or the messages of one when session_id= is given.
+
+        Args:
+            session_id: list this session's messages instead of all sessions.
+            roles: filter MESSAGES by role (requires session_id=).
+            limit: cap rows (sessions default 50, messages default 1000).
+            include_forks: include forked agents.
+
+        Raises:
+            MemoryToolError: blank session_id, or roles= without session_id=.
+        """
+        forks = bool(include_forks)
+        if session_id is not None:
+            session_id = session_id.strip()
+            if not session_id:
+                raise MemoryToolError("session_id= is blank")
+        kept = _roles(roles)
+        if kept is not None and session_id is None:
+            raise MemoryToolError(
+                "roles= filters MESSAGES, and memory.list without session_id="
+                " lists sessions — pass session_id= to list a session's messages"
+            )
+        if session_id is not None:
+            return await _run(
+                _q_messages, session_id, kept, _limit(limit, _MESSAGES_LIMIT), forks
+            )
+        return await _run(_q_sessions, _limit(limit, _SESSIONS_LIMIT), forks)
+
+    @staticmethod
+    @subtool(tool="memory", mode="search")
+    async def search(
+        target: str | None = None,
+        session_id: str | None = None,
+        roles: tuple[str, ...] | list[str] | str | None = None,
+        limit: int | None = None,
+        include_forks: bool | None = None,
+    ) -> MemoryResult:
+        """Legacy FTS search over messages. Prefer memory.sql with LIKE/instr
+        for literal text, paths and tool-call arguments.
+
+        Args:
+            target: the words to look for. Required.
+            session_id: narrow to one session.
+            roles: filter by role.
+            limit: cap rows (default 20).
+            include_forks: include forked agents.
+
+        Raises:
+            MemoryToolError: missing/blank target, or blank session_id.
+        """
+        forks = bool(include_forks)
+        target = (target or "").strip()
+        if not target:
+            raise MemoryToolError("memory.search requires target= — the words to look for")
+        if session_id is not None:
+            session_id = session_id.strip()
+            if not session_id:
+                raise MemoryToolError("session_id= is blank")
+        kept = _roles(roles)
+        return await _run(
+            _q_search, target, session_id, kept, _limit(limit, _SEARCH_LIMIT), forks
         )
 
-    if mode == "search":
-        return await _run(
-            _q_search,
-            target,
-            session_id,
-            kept,
-            _limit(limit, _SEARCH_LIMIT),
-            forks,
-        )
-    if session_id is not None:
-        return await _run(
-            _q_messages, session_id, kept, _limit(limit, _MESSAGES_LIMIT), forks
-        )
-    return await _run(_q_sessions, _limit(limit, _SESSIONS_LIMIT), forks)
+
+memory = Memory
 
 
 async def _run(fn, *args) -> MemoryResult:

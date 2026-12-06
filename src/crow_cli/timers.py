@@ -206,7 +206,7 @@ def watch_process(
 ) -> dict:
     """Airflow-style sensor: poll one process, wake its owner when it exits.
 
-    The exit code rides in a file, not in a pipe: ``proc("start")`` wraps its
+    The exit code rides in a file, not in a pipe: ``proc.start()`` wraps its
     command as ``"$@"; echo $? > <log>.exit``, so the status is durable on disk
     and readable by a worker that never owned the child — which is the whole
     point, since the kernel that started the process may be long gone.

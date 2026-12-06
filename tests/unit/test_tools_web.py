@@ -260,7 +260,7 @@ async def _browser_down():
 async def test_search_parses_every_part_of_the_response():
     """The five keys the MCP tool discarded are the point of the port:
     `unresponsive` is what tells a degraded backend from a bad query."""
-    r = await web("search", "anything")
+    r = await web.search("anything")
     assert isinstance(r, WebSearchResult) and r
     assert r.query == "anything"
     assert r.total == 3 and len(r.hits) == 3 and not r.truncated
@@ -287,7 +287,7 @@ async def test_search_answer_is_the_text_not_the_dict():
     str() of that dict buries the one field worth reading under four that are
     rendering boilerplate — and answers are the most valuable part of a
     search response, a direct answer beating ten links."""
-    r = await web("search", "time")
+    r = await web.search("time")
     assert r.answers == ["Sep 6, 2026, 8:24:44\u202fAM"]
     assert r.text.splitlines()[1] == "ANSWER: Sep 6, 2026, 8:24:44\u202fAM"
 
@@ -296,7 +296,7 @@ async def test_search_answer_is_the_text_not_the_dict():
 async def test_search_answer_without_an_answer_key_stays_structured():
     """Translations and WeatherAnswer have no `answer` field at all. JSON
     minus the boilerplate is honest; str() of a dict is not."""
-    r = await web("search", "odd")
+    r = await web.search("odd")
     assert r.answers == [json.dumps({"translations": ODD_ANSWER["translations"]})]
     assert "template" not in r.answers[0]
 
@@ -305,7 +305,7 @@ async def test_search_answer_without_an_answer_key_stays_structured():
 async def test_search_legacy_shapes():
     """Older builds: answers as bare strings, unresponsive as bare engine
     names, an infobox with no `id` (its url comes from urls[])."""
-    r = await web("search", "legacy")
+    r = await web.search("legacy")
     assert r.answers == ["a plain string answer"]
     assert r.unresponsive == ["startpage"]
     assert r.infoboxes[0].topic == ""
@@ -314,7 +314,7 @@ async def test_search_legacy_shapes():
 
 @pytest.mark.asyncio
 async def test_search_missing_keys_are_empty_not_errors():
-    r = await web("search", "bare")
+    r = await web.search("bare")
     assert (r.hits, r.total, r.answers, r.infoboxes) == ([], 0, [], [])
     assert (r.suggestions, r.corrections, r.unresponsive) == ([], [], [])
     assert r.text == "bare — 0 of 0 hits"
@@ -323,7 +323,7 @@ async def test_search_missing_keys_are_empty_not_errors():
 
 @pytest.mark.asyncio
 async def test_search_limit_slices_and_reports():
-    r = await web("search", "anything", limit=2)
+    r = await web.search("anything", limit=2)
     assert len(r.hits) == 2 and r.total == 3 and r.truncated
     assert r.urls == ["https://a.example/1", "https://b.example/2"]
 
@@ -332,7 +332,7 @@ async def test_search_limit_slices_and_reports():
 async def test_search_limit_zero_is_empty_not_everything():
     """The MCP tool broke out of its loop with `if i == limit - 1`, so
     limit=0 never broke and returned the whole result set."""
-    r = await web("search", "anything", limit=0)
+    r = await web.search("anything", limit=0)
     assert r.hits == [] and r.total == 3 and r.truncated
     assert r.text.startswith("anything — 0 of 3 hits")
 
@@ -343,13 +343,13 @@ async def test_search_down_backend_is_an_error_naming_the_url(monkeypatch):
     not optional equipment — so an unreachable SearXNG raises."""
     monkeypatch.setenv("SEARXNG_URL", "http://127.0.0.1:1")
     with pytest.raises(WebError, match=r"SearXNG at http://127.0.0.1:1"):
-        await web("search", "anything")
+        await web.search("anything")
 
 
 @pytest.mark.asyncio
 async def test_search_non_json_is_an_error():
     with pytest.raises(WebError, match="not JSON"):
-        await web("search", "notjson")
+        await web.search("notjson")
 
 
 @pytest.mark.asyncio
@@ -357,7 +357,7 @@ async def test_search_http_error_is_an_error(monkeypatch, base):
     """A non-200 from SearXNG must not come back as an empty result set."""
     monkeypatch.setenv("SEARXNG_URL", f"{base}/missing")
     with pytest.raises(WebError, match=r"did not answer 'anything'.*404 Not Found"):
-        await web("search", "anything")
+        await web.search("anything")
 
 
 @pytest.mark.asyncio
@@ -374,7 +374,7 @@ async def test_search_does_not_leak_a_client(monkeypatch):
             live.append(self)
 
     monkeypatch.setattr(MOD, "AsyncClient", Tracked)
-    await asyncio.gather(*[web("search", "anything") for _ in range(4)])
+    await asyncio.gather(*[web.search("anything") for _ in range(4)])
     assert len(live) == 4
     assert all(c.is_closed for c in live)
 
@@ -384,7 +384,7 @@ async def test_search_does_not_leak_a_client(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_fetch_html_is_extracted(base):
-    p = await web("fetch", f"{base}/page.html")
+    p = await web.fetch(f"{base}/page.html")
     assert isinstance(p, PageResult) and p
     assert p.status == 200 and p.result_kind == "web"
     assert p.content_type == "text/html; charset=utf-8"
@@ -397,7 +397,7 @@ async def test_fetch_html_is_extracted(base):
 
 @pytest.mark.asyncio
 async def test_fetch_undeclared_html_is_sniffed(base):
-    p = await web("fetch", f"{base}/html-noctype")
+    p = await web.fetch(f"{base}/html-noctype")
     assert p.content_type == "" and p.extracted and "Body one." in p.markdown
 
 
@@ -407,7 +407,7 @@ async def test_fetch_undeclared_json_is_not_fed_to_readability(base):
     JSON API that omitted the header was parsed as a page and came back
     mangled. A declared type is believed; only an undeclared body is sniffed,
     and only for `<html`."""
-    p = await web("fetch", f"{base}/json-noctype")
+    p = await web.fetch(f"{base}/json-noctype")
     assert not p.extracted and p.title == ""
     assert p.markdown == '{"a": 1, "b": [2, 3]}'
 
@@ -415,21 +415,21 @@ async def test_fetch_undeclared_json_is_not_fed_to_readability(base):
 @pytest.mark.asyncio
 async def test_fetch_declared_non_html_is_the_body_verbatim(base):
     for route, body in (("/api.json", '{"ok": true}'), ("/plain.txt", "just text\nline two")):
-        p = await web("fetch", base + route)
+        p = await web.fetch(base + route)
         assert not p.extracted and p.markdown == body.strip()
 
 
 @pytest.mark.asyncio
 async def test_fetch_follows_redirects_and_reports_the_final_url(base):
-    p = await web("fetch", f"{base}/redirect")
+    p = await web.fetch(f"{base}/redirect")
     assert p.url == f"{base}/page.html" and p.status == 200 and p.extracted
 
 
 @pytest.mark.asyncio
 async def test_fetch_sends_the_user_agent(base):
-    assert (await web("fetch", f"{base}/echo-ua")).markdown == "CrowAgent/1.0"
+    assert (await web.fetch(f"{base}/echo-ua")).markdown == "CrowAgent/1.0"
     custom = "Mozilla/5.0 (X11; Linux x86_64) Crow/1"
-    got = await web("fetch", f"{base}/echo-ua", user_agent=custom)
+    got = await web.fetch(f"{base}/echo-ua", user_agent=custom)
     assert got.markdown == custom
 
 
@@ -438,7 +438,7 @@ async def test_fetch_404_names_the_status_and_url(base):
     """raise_for_status inside a bare `except Exception` made a 404 and a DNS
     failure indistinguishable — both came back as "Error fetching"."""
     with pytest.raises(WebError, match=rf"404 Not Found for {base}/missing"):
-        await web("fetch", f"{base}/missing")
+        await web.fetch(f"{base}/missing")
 
 
 @pytest.mark.asyncio
@@ -446,7 +446,7 @@ async def test_fetch_non_text_says_how_to_download_it_instead(base):
     """Decoding a PDF into mojibake is worse than refusing, and httpx is
     ambient — so the error carries the two lines that do it properly."""
     with pytest.raises(WebError, match="application/pdf, not text") as exc:
-        await web("fetch", f"{base}/doc.pdf")
+        await web.fetch(f"{base}/doc.pdf")
     assert "httpx.AsyncClient()" in str(exc.value)
     assert "write_bytes" in str(exc.value)
 
@@ -456,20 +456,20 @@ async def test_fetch_over_the_cap_is_refused_mid_stream(base):
     """Streamed against the cap, so 11MB is refused at 10MB rather than after
     it has landed in RAM — the lesson ripgrep taught fs."""
     with pytest.raises(WebError, match="over 10MB"):
-        await web("fetch", f"{base}/over-cap")
+        await web.fetch(f"{base}/over-cap")
 
 
 @pytest.mark.asyncio
 async def test_fetch_timeout_is_a_weberror(base, monkeypatch):
     monkeypatch.setattr(MOD, "_TIMEOUT", 0.05)
     with pytest.raises(WebError, match=rf"fetching {base}/slow failed"):
-        await web("fetch", f"{base}/slow")
+        await web.fetch(f"{base}/slow")
 
 
 @pytest.mark.asyncio
 async def test_fetch_missing_scheme_is_an_error_not_a_guess():
     with pytest.raises(WebError, match="missing an 'http://'"):
-        await web("fetch", "example.com")
+        await web.fetch("example.com")
 
 
 @pytest.mark.asyncio
@@ -477,7 +477,7 @@ async def test_page_text_is_a_window_over_the_whole_markdown(base):
     """.text is what the LLM sees and must not flood the context; .markdown is
     what code sees and must be whole. The tail says how many chars are left
     and gives the slice that reaches them."""
-    p = await web("fetch", f"{base}/huge.txt")
+    p = await web.fetch(f"{base}/huge.txt")
     assert p.chars == len(HUGE.strip()) > 5000
     assert p.text.startswith(f"{base}/huge.txt — 200 text/plain,")
     assert ", unextracted" in p.text.splitlines()[0]
@@ -489,7 +489,7 @@ async def test_page_text_is_a_window_over_the_whole_markdown(base):
 
 @pytest.mark.asyncio
 async def test_page_text_has_no_tail_when_the_page_fits(base):
-    p = await web("fetch", f"{base}/plain.txt")
+    p = await web.fetch(f"{base}/plain.txt")
     assert "more chars" not in p.text
     assert p.text == (
         f"{base}/plain.txt — 200 text/plain, 18 chars, unextracted\n"
@@ -505,8 +505,8 @@ async def test_run_renders_what_fetch_cannot(chromium, base):
     """The distinction the mode exists for: fetch reads the bytes the server
     sent, run reads the DOM after the page's JavaScript ran. Same route, same
     request — different pages."""
-    f = await web("fetch", f"{base}/js")
-    r = await web("run", f"{base}/js", screenshot=False)
+    f = await web.fetch(f"{base}/js")
+    r = await web.run(f"{base}/js", screenshot=False)
     assert (f.title, f.markdown, f.rendered) == ("Static Title", "before", False)
     assert isinstance(r, PageResult) and r
     assert r.rendered and r.status == 200
@@ -524,7 +524,7 @@ async def test_run_screenshot_rides_the_row(chromium, base, tmp_path):
     invisible to the model, so the PNG goes to the ImageStore and its ref
     rides the row — the drain hydrates it into an image_url block."""
     begin_cell(session_id="s1", parent_tool_call_id="t/c", images_dir=str(tmp_path / "img"))
-    r = await web("run", f"{base}/js")
+    r = await web.run(f"{base}/js")
     assert isinstance(r.screenshot, VisionResult)
     assert r.screenshot.mime == "image/png"
     assert (r.screenshot.width, r.screenshot.height) == (1280, 720)
@@ -548,7 +548,7 @@ async def test_run_screenshot_is_capped_like_vision(chromium, base, tmp_path, mo
     vision_mod = sys.modules["crow_cli.tools.vision_tool"]
     monkeypatch.setattr(vision_mod, "_MAX_DIM", 100)
     begin_cell(session_id="s1", parent_tool_call_id="t/c", images_dir=str(tmp_path / "img"))
-    r = await web("run", f"{base}/js")
+    r = await web.run(f"{base}/js")
     assert (r.screenshot.width, r.screenshot.height) == (100, 56)
 
 
@@ -558,13 +558,13 @@ async def test_run_page_is_live_then_stale(chromium, base):
     so a stale one raises instead of silently pointing at a different
     navigation (verified live: a shared page made cell 1's r.page click the
     wrong thing by cell 3)."""
-    first = await web("run", f"{base}/js", screenshot=False)
+    first = await web.run(f"{base}/js", screenshot=False)
     page = first.page
     assert not page.is_closed()
     handle = await page.wait_for_selector("#app")
     assert await handle.text_content() == "built by JS"
 
-    second = await web("run", f"{base}/page.html", screenshot=False)
+    second = await web.run(f"{base}/page.html", screenshot=False)
     assert second.page is not page and page.is_closed()
     with pytest.raises(Exception, match="closed"):
         await page.title()
@@ -574,9 +574,9 @@ async def test_run_page_is_live_then_stale(chromium, base):
 async def test_run_context_survives_across_runs(chromium, base):
     """Cookies and storage live on the context, which is created once: a new
     page per run must not mean a new identity per run."""
-    await web("run", f"{base}/js", screenshot=False)
+    await web.run(f"{base}/js", screenshot=False)
     first_context = MOD._state["context"]
-    await web("run", f"{base}/page.html", screenshot=False)
+    await web.run(f"{base}/page.html", screenshot=False)
     assert MOD._state["context"] is first_context
 
 
@@ -585,7 +585,7 @@ async def test_run_gather_is_serialized_and_each_result_is_its_own(chromium, bas
     """One page at a time, so two gotos cannot race on it — but gather still
     returns one correct result per URL, each with its own page."""
     rs = await asyncio.gather(
-        *[web("run", f"{base}{u}", screenshot=False) for u in ("/js", "/page.html")]
+        *[web.run(f"{base}{u}", screenshot=False) for u in ("/js", "/page.html")]
     )
     assert [r.title for r in rs] == ["Rendered Title", "Tiny Page"]
     assert rs[0].page is not rs[1].page
@@ -597,7 +597,7 @@ async def test_run_http_error_raises_like_fetch(chromium, base):
     """A PageResult is a page that was RETRIEVED: fetch raises on >= 400 and
     so does run, or .status would mean two different things in two modes."""
     with pytest.raises(WebError, match=rf"404 Not Found for {base}/missing"):
-        await web("run", f"{base}/missing", screenshot=False)
+        await web.run(f"{base}/missing", screenshot=False)
 
 
 @pytest.mark.asyncio
@@ -605,7 +605,7 @@ async def test_run_timeout_is_seconds(chromium, base):
     """The server sleeps 6s; 0.5s of patience must raise, in seconds, not in
     playwright's milliseconds."""
     with pytest.raises(WebError, match=r"failed on .*hang"):
-        await web("run", f"{base}/hang", screenshot=False, timeout=0.5)
+        await web.run(f"{base}/hang", screenshot=False, timeout=0.5)
 
 
 @pytest.mark.asyncio
@@ -615,34 +615,34 @@ async def test_run_without_an_image_store(chromium, base, monkeypatch):
     how to proceed either way."""
     monkeypatch.setattr(MOD, "image_store", lambda: None)
     with pytest.raises(WebError, match="screenshot=False"):
-        await web("run", f"{base}/js")
-    r = await web("run", f"{base}/js", screenshot=False)
+        await web.run(f"{base}/js")
+    r = await web.run(f"{base}/js", screenshot=False)
     assert r.screenshot is None
 
 
 @pytest.mark.asyncio
 async def test_close_is_idempotent_and_run_restarts(chromium, base):
-    first = await web("close")
+    first = await web.close()
     assert isinstance(first, BrowserClosed) and not first.was_running
     assert first.text == "no browser was running"
 
-    await web("run", f"{base}/js", screenshot=False)
+    await web.run(f"{base}/js", screenshot=False)
     assert MOD._state["browser"] is not None
-    closed = await web("close")
+    closed = await web.close()
     assert closed.was_running and closed.text == "browser closed"
     assert MOD._state == {**MOD._state, "pw": None, "browser": None, "context": None, "page": None}
 
-    again = await web("close")
+    again = await web.close()
     assert not again.was_running
 
-    restarted = await web("run", f"{base}/js", screenshot=False)
+    restarted = await web.run(f"{base}/js", screenshot=False)
     assert restarted.status == 200
 
 
 @pytest.mark.asyncio
 async def test_close_records_a_row():
     begin_cell(session_id="s1", parent_tool_call_id="t/c")
-    await web("close")
+    await web.close()
     entry = pending()[0]
     assert (entry.tool, entry.mode, entry.status, entry.result_kind) == (
         "web",
@@ -657,9 +657,11 @@ async def test_close_records_a_row():
 
 
 @pytest.mark.asyncio
-async def test_unknown_mode():
-    with pytest.raises(WebError, match=r"unknown web mode 'crawl'"):
-        await web("crawl", "x")
+async def test_string_mode_api_is_gone():
+    with pytest.raises(TypeError):
+        await web("search", "x")
+    with pytest.raises(AttributeError):
+        await web.crawl("x")
 
 
 @pytest.mark.asyncio
@@ -668,57 +670,57 @@ async def test_missing_and_blank_target():
     clock reading instead of an error — a nonsense success that hides the
     mistake."""
     for mode in ("search", "fetch"):
-        with pytest.raises(WebError, match=rf"mode='{mode}' requires target="):
-            await web(mode)
-        with pytest.raises(WebError, match=rf"mode='{mode}' requires target="):
-            await web(mode, "   ")
+        with pytest.raises(WebError, match=rf"web.{mode} requires target="):
+            await getattr(web, mode)()
+        with pytest.raises(WebError, match=rf"web.{mode} requires target="):
+            await getattr(web, mode)("   ")
 
 
 @pytest.mark.asyncio
 async def test_arguments_are_not_silently_ignored_on_the_wrong_mode(base):
     """Cross-cutting, checked before either mode runs: an argument the caller
     cared about must never be quietly dropped."""
-    with pytest.raises(WebError, match="a page is not paginated"):
-        await web("fetch", f"{base}/plain.txt", limit=5)
-    with pytest.raises(WebError, match="user_agent= is for mode='fetch'"):
-        await web("search", "anything", user_agent="Bot/1")
+    with pytest.raises(TypeError):
+        await web.fetch(f"{base}/plain.txt", limit=5)
+    with pytest.raises(TypeError):
+        await web.search("anything", user_agent="Bot/1")
 
 
 @pytest.mark.asyncio
 async def test_negative_limit():
     with pytest.raises(WebError, match="limit must be >= 0, got -1"):
-        await web("search", "anything", limit=-1)
+        await web.search("anything", limit=-1)
 
 
 @pytest.mark.asyncio
 async def test_run_arguments_are_rejected_elsewhere(base):
     """wait_until/timeout/screenshot are browser vocabulary; passing them to
     fetch or search must not be silently dropped."""
-    with pytest.raises(WebError, match=r"screenshot= is for mode='run'"):
-        await web("fetch", f"{base}/plain.txt", screenshot=True)
-    with pytest.raises(WebError, match=r"wait_until= is for mode='run'"):
-        await web("fetch", f"{base}/plain.txt", wait_until="load")
-    with pytest.raises(WebError, match=r"timeout= is for mode='run'"):
-        await web("search", "anything", timeout=5)
+    with pytest.raises(TypeError):
+        await web.fetch(f"{base}/plain.txt", screenshot=True)
+    with pytest.raises(TypeError):
+        await web.fetch(f"{base}/plain.txt", wait_until="load")
+    with pytest.raises(TypeError):
+        await web.search("anything", timeout=5)
 
 
 @pytest.mark.asyncio
 async def test_wait_until_is_playwrights_vocabulary():
     with pytest.raises(WebError, match=r"unknown wait_until 'whenever'"):
-        await web("run", "https://example.com/", wait_until="whenever")
+        await web.run("https://example.com/", wait_until="whenever")
 
 
 @pytest.mark.asyncio
 async def test_timeout_must_be_positive():
     for bad in (0, -1):
         with pytest.raises(WebError, match=rf"timeout must be > 0 seconds, got {bad}"):
-            await web("run", "https://example.com/", timeout=bad)
+            await web.run("https://example.com/", timeout=bad)
 
 
 @pytest.mark.asyncio
 async def test_close_takes_no_target():
-    with pytest.raises(WebError, match=r"mode='close' takes no target="):
-        await web("close", "https://example.com/")
+    with pytest.raises(TypeError):
+        await web.close("https://example.com/")
 
 
 # --- internals -------------------------------------------------------------
@@ -799,7 +801,7 @@ def test_use_readability_without_bundled_node_modules(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 async def test_search_records_entry():
     begin_cell(session_id="s1", parent_tool_call_id="t/c")
-    await web("search", "anything")
+    await web.search("anything")
     entries = pending()
     assert [(e.tool, e.mode, e.status, e.result_kind) for e in entries] == [
         ("web", "search", "completed", "search")
@@ -816,7 +818,7 @@ async def test_search_records_entry():
 @pytest.mark.asyncio
 async def test_fetch_records_entry_with_the_url_as_subject(base):
     begin_cell(session_id="s1", parent_tool_call_id="t/c")
-    await web("fetch", f"{base}/plain.txt")
+    await web.fetch(f"{base}/plain.txt")
     entry = pending()[0]
     assert (entry.tool, entry.mode, entry.status, entry.result_kind) == (
         "web",
@@ -831,7 +833,7 @@ async def test_fetch_records_entry_with_the_url_as_subject(base):
 async def test_failure_records_failed(base):
     begin_cell(session_id="s1", parent_tool_call_id="t/c")
     with pytest.raises(WebError):
-        await web("fetch", f"{base}/missing")
+        await web.fetch(f"{base}/missing")
     assert [(e.tool, e.mode, e.status) for e in pending()] == [
         ("web", "fetch", "failed")
     ]
@@ -845,6 +847,6 @@ async def test_gather_records_one_row_per_call():
     order for concurrent calls (and each carries started_at/ended_at), so
     this compares as a set rather than a sequence."""
     begin_cell(session_id="s1", parent_tool_call_id="t/c")
-    await asyncio.gather(*[web("search", q) for q in ("one", "two", "three")])
+    await asyncio.gather(*[web.search(q) for q in ("one", "two", "three")])
     assert sorted(e.args["target"] for e in pending()) == ["one", "three", "two"]
     assert all(e.parent_tool_call_id == "t/c" for e in pending())

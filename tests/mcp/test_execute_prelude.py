@@ -80,10 +80,10 @@ async def test_fs_runs_in_the_kernel(mcp_app, tmp_path):
     (tmp_path / "f.py").write_text("def alpha():\n    return 1\n")
     out = await _call(
         mcp_app,
-        f"r = await fs('read', {str(tmp_path / 'f.py')!r})\n"
+        f"r = await fs.read({str(tmp_path / 'f.py')!r})\n"
         "print(r.lines, r.shown, r.truncated)\n"
-        f"g = await fs('glob', {str(tmp_path)!r}, '*.py')\n"
-        f"s = await fs('search', {str(tmp_path)!r}, 'alpha')\n"
+        f"g = await fs.glob({str(tmp_path)!r}, '*.py')\n"
+        f"s = await fs.search({str(tmp_path)!r}, 'alpha')\n"
         "print(len(g.paths), s.matches[0].line, s.paths == g.paths)",
     )
     assert out.strip().splitlines() == ["2 2 False", "1 1 True"]
@@ -97,9 +97,9 @@ async def test_fs_ast_runs_in_the_kernel(mcp_app, tmp_path):
     target.write_text("import os\nos.path.join(a, b)\n")
     out = await _call(
         mcp_app,
-        f"s = await fs('ast', {str(tmp_path)!r}, 'os.path.join($A, $B)')\n"
+        f"s = await fs.ast({str(tmp_path)!r}, 'os.path.join($A, $B)')\n"
         "print(len(s.matches), s.matches[0].line)\n"
-        f"w = await fs('rewrite', {str(tmp_path)!r}, 'os.path.join($A, $B)',"
+        f"w = await fs.rewrite({str(tmp_path)!r}, 'os.path.join($A, $B)',"
         " rewrite='Path($A) / $B')\n"
         "print(w.summary)",
     )
@@ -292,7 +292,7 @@ async def test_reload_purges_a_tool_that_is_new_to_the_facade(mcp_app):
     )
     out = await _call(mcp_app, code)
     assert out.strip().splitlines() == [
-        "False function",
+        "False type",
         "True crow_cli.tools.web_tool True",
     ]
 
@@ -394,14 +394,14 @@ async def test_memory_is_ambient_and_reads_the_injected_database(mcp_app, tmp_pa
         "print(memory.__module__)\n"
         "import sys\n"
         "M = sys.modules['crow_cli.tools.memory_tool']\n"
-        "r = await memory('list')\n"
+        "r = await memory.list()\n"
         "print(r.subject, r.n_rows, r.total, r.df['session_id'].to_list())\n"
         "engine = M._engine()\n"
         "reload()\n"  # mid-cell: the cached handle must survive it
         "print(M._engine() is engine, M._state['uri'] is not None)\n"
-        "s = await memory('search', 'polars')\n"
+        "s = await memory.search('polars')\n"
         "print(s.n_rows, s.df['role'].to_list(), s.df['excerpt'].to_list())\n"
-        "q = await memory('sql', 'select count(*) n from messages')\n"
+        "q = await memory.sql('select count(*) n from messages')\n"
         "print(q.df['n'].to_list())\n"
         "print(repr(q.df['n'].dtype))"
     )

@@ -17,7 +17,7 @@ pretending otherwise is the infinity mirror.
 
 The transcript IS the mailbox. An rlm(wait=False) call returns immediately
 with the delegate's id; its transcript lands in the same database under
-that id as it works, so ``memory("list", session_id=...)`` is how an async
+that id as it works, so ``memory.list(session_id=...)`` is how an async
 delegation gets collected — no delivery table, because a task owner goes
 idle between launch and completion while an rlm caller is a running cell.
 
@@ -228,7 +228,7 @@ async def rlm(
     your history), answers, and stops. ``print(r.text)`` is the display
     channel: ``r.answer`` is the whole answer for slicing and grepping, and
     ``r.session_id`` is the delegate's WIRE id — for a fork, its ``agent_id``
-    (``{session}-{agent}-{fork}``). ``memory("list", session_id=...)``
+    (``{session}-{agent}-{fork}``). ``memory.list(session_id=...)``
     resolves a bare session id or a wire agent id, so the transcript is
     readable under that id — which is also how an async delegation gets
     collected.
@@ -243,7 +243,7 @@ async def rlm(
           history.
         wait: True blocks until the delegate answers. False returns the
           handle immediately and the delegate runs in the background; collect
-          it later via memory("list", session_id=r.session_id).
+          it later via memory.list(session_id=r.session_id).
         tools: False strips the delegate's tool supply (an interrogation
           fork); True inherits this session's MCP servers.
         model: override the delegate's model (default: inherit yours).
@@ -251,7 +251,7 @@ async def rlm(
           (default 900). None waits forever. Running out is not a failure and
           does not raise: the delegate keeps working, the call comes back as
           an unwaited handle (``r.waited`` False), and
-          ``memory("list", session_id=r.session_id)`` collects it exactly as
+          ``memory.list(session_id=r.session_id)`` collects it exactly as
           it would a ``wait=False`` one.
 
     Raises RlmToolError when the budget is spent (this session already IS a

@@ -300,7 +300,6 @@ async def test_drain_emits_read_subtool_located_at_the_file(tmp_path):
     assert start.kind == "read"
     assert start.title == "fs/read: /tmp/f.py"
     assert [loc.path for loc in start.locations] == ["/tmp/f.py"]
-    assert start.raw_input["mode"] == "read"
     assert progress.content[0].content.text == "1│x = 1"
     assert done.status == "completed"
     await session.close()
@@ -1164,7 +1163,7 @@ async def test_vision_e2e_kernel_stores_and_loop_hydrates(tmp_path):
 
 async def test_fs_e2e_kernel_reads_and_loop_emits(tmp_path):
     """Full circle for the read/search channels: LLM calls execute -> real
-    kernel runs `await fs('read', ...)` and `await fs('glob', ...)` -> two
+    kernel runs `await fs.read(...)` and `await fs.glob(...)` -> two
     rows written through -> the drain emits TWO siblings, a read-kind call
     located at the file carrying the numbered text, and a search-kind call
     carrying the listing. The LLM's tool message is execute's printed output
@@ -1179,9 +1178,9 @@ async def test_fs_e2e_kernel_reads_and_loop_emits(tmp_path):
     target = tmp_path / "f.py"
     target.write_text("x = 1\ny = 2\n")
     code = (
-        f"r = await fs('read', {str(target)!r})\n"
+        f"r = await fs.read({str(target)!r})\n"
         "print(r.lines, r.shown)\n"
-        f"g = await fs('glob', {str(tmp_path)!r}, '*.py')\n"
+        f"g = await fs.glob({str(tmp_path)!r}, '*.py')\n"
         "print(len(g.paths))"
     )
     turn1 = [
@@ -1232,7 +1231,6 @@ async def test_fs_e2e_kernel_reads_and_loop_emits(tmp_path):
     assert start.kind == "read"
     assert start.title == f"fs/read: {target}"
     assert [loc.path for loc in start.locations] == [str(target)]
-    assert start.raw_input["mode"] == "read"
     assert start.raw_input["path"] == str(target)
     assert progress.content[0].content.text == "1│x = 1\n2│y = 2"
     assert final.status == "completed"

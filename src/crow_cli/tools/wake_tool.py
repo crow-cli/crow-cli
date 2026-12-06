@@ -16,8 +16,8 @@ loses its poke still arrives on the owner's backstop poll.
 that sleeps (a sleeping driver cannot be prompted or cancelled, and a sleep
 that outlives its process never fires). ``wake_on`` is an Airflow-style
 sensor on a process that is NOT an agent — a build, a download, a training
-run started with ``proc("start")``. It polls on a celery chain and fires when
-the process exits, carrying the real exit code: ``proc("start")`` writes it
+run started with ``proc.start()``. It polls on a celery chain and fires when
+the process exits, carrying the real exit code: ``proc.start()`` writes it
 to ``<log>.exit``, so the status survives the kernel that started the
 process dying. A non-zero exit closes the row ``failed``; the delivery still
 lands and still wakes you, because a failed build is exactly what you asked
@@ -30,7 +30,7 @@ nothing reads back.
 Verified live:
     r = await wake_in(1200, note="check the splat training and show the user")
     print(r.task_id)                      # task-10 — task_read / task_cancel work on it
-    p = await proc("start", "cargo build --release")
+    p = await proc.start("cargo build --release")
     w = await wake_on(pid=p.pid, poll=15, note="build done: run the tests")
     # ...end the turn; the wake arrives as a prompt when the process exits.
     w = await wake_on(log=p.log)          # after a kernel reset: the log path is durable
@@ -146,7 +146,7 @@ async def wake_on(
 ) -> WakeResult:
     """Wake THIS session when a non-agent process exits — an Airflow-style sensor.
 
-    Pass the ``pid`` from ``proc("start")`` (the record supplies the log and
+    Pass the ``pid`` from ``proc.start()`` (the record supplies the log and
     exit-file paths), or the ``log`` path it printed — the log path is durable
     on disk, so this still works after a kernel reset dropped the proc table.
     The exit code is read from ``<log>.exit``, which proc's wrapper writes on
@@ -158,8 +158,8 @@ async def wake_on(
     lands (exit code + log tail + your note) and the wake is published.
 
     Args:
-        pid: a pid started by proc("start") in this session.
-        log: the log path proc("start") printed; use when the pid is unknown.
+        pid: a pid started by proc.start() in this session.
+        log: the log path proc.start() printed; use when the pid is unknown.
         poll: seconds between liveness checks, > 0. Each poll is one celery
             job; the chain stops itself when the row goes terminal.
         note: delivered with the wake, as instructions to your future self.

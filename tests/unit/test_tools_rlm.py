@@ -177,7 +177,7 @@ def test_the_answer_is_windowed_in_text_not_in_the_object():
 
 def test_an_async_delegation_reads_like_a_handle():
     r = RlmResult(session_id="s1-1-2", answer="", prompt="q?", waited=False, depth=1)
-    assert "memory(" in r.text
+    assert "memory.list(" in r.text
     assert 'session_id="s1-1-2"' in r.text
     assert r.acp_payload()["subject"] == "s1-1-2"
 

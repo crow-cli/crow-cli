@@ -184,7 +184,7 @@ def _child_answer(engine, sub_session: str) -> str:
     """The child's final answer, read out of the shared sqlite.
 
     The trunk's highest ``agent_idx`` is the child's own last turn — the same
-    read ``memory("list", session_id=...)`` resolves, so the answer in the
+    read ``memory.list(session_id=...)`` resolves, so the answer in the
     mailbox and the answer in the transcript cannot disagree. (rlm reads
     differently: a delegate IS a fork, and this trunk scan would miss it.)
     """
@@ -452,7 +452,7 @@ async def task(
     Returns:
         TaskResult — ``.task_id`` the durable handle, ``.status`` the row's,
         ``.session_id`` the child's wire id (so
-        ``memory("list", session_id=r.session_id)`` reads what it actually did
+        ``memory.list(session_id=r.session_id)`` reads what it actually did
         rather than the summary of it), ``.result`` the answer when you waited
         for one, ``.poked`` whether the wake reached the bus. ``print(r.text)``
         is the display channel.

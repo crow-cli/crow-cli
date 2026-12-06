@@ -105,9 +105,9 @@ async def test_project_agent_compacts_with_its_own_callable(tmp_path):
     # is one cell. Code given verbatim keeps the turn's shape, and therefore
     # its token load and where compaction lands, deterministic run to run.
     code = (
-        f"readme = await fs('read', {str(readme)!r})\n"
-        f"pyproject = await fs('read', {str(pyproject)!r})\n"
-        f"spec = await web('fetch', {URL!r})\n"
+        f"readme = await fs.read({str(readme)!r})\n"
+        f"pyproject = await fs.read({str(pyproject)!r})\n"
+        f"spec = await web.fetch({URL!r})\n"
         "print(readme.text)\n"
         "print(pyproject.text)\n"
         "print(spec.text[:8000])\n"

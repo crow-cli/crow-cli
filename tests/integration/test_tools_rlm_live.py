@@ -457,7 +457,7 @@ async def test_an_async_delegation_returns_a_handle_and_finishes_alone(
         assert r.waited is False
         assert r.answer == ""
         assert r.session_id == FORK
-        assert 'memory("list"' in r.text, "the handle says how to collect it"
+        assert 'memory.list(' in r.text, "the handle says how to collect it"
         live = _state["live"][FORK]
         assert live.driver.proc is not None
         assert live.driver.proc.returncode is None

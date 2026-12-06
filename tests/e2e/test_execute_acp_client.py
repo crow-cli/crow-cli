@@ -6,7 +6,7 @@ its MCP server and the kernel are all live code from this tree — is driven
 by a real ACP client (crow_cli.client.subagent.SubagentDriver, the same
 machinery the task system uses). The client's session_update stream is the
 assertion surface: the model calls `execute` ONCE, the cell calls `write()`
-and `fs('read')` in-kernel, and the client must see an honest ACP tool call
+and `fs.read()` in-kernel, and the client must see an honest ACP tool call
 for each — the write as kind="edit" with a file location, the code's own
 arguments as rawInput and diff content the frontend renders as a diff view;
 the read as kind="read", located at the same file, carrying the numbered
@@ -76,7 +76,7 @@ async def test_client_sees_in_cell_write_and_read_as_their_own_calls(tmp_path):
     content = "hello from the kernel\n"
     code = (
         f"r = await write({str(target)!r}, {content!r})\n"
-        f"back = await fs('read', {str(target)!r})\n"
+        f"back = await fs.read({str(target)!r})\n"
         "print(r.path, r.added)\n"
         "print(back.text)"
     )
@@ -160,14 +160,13 @@ async def test_client_sees_in_cell_write_and_read_as_their_own_calls(tmp_path):
     assert read_start.kind == "read"
     assert read_start.title == f"fs/read: {target}"
     assert [loc.path for loc in (read_start.locations or [])] == [str(target)]
-    assert read_start.raw_input["mode"] == "read"
     assert read_start.raw_input["path"] == str(target)
     read_texts = [
         c.content.text
         for c in (read_progress.content or [])
         if c.type == "content" and c.content.type == "text"
     ]
-    assert read_texts == ["1→hello from the kernel"]
+    assert read_texts == ["1│hello from the kernel"]
     assert read_final.status == "completed"
 
     # The LLM's view is untouched by any of this: execute's own completion
@@ -182,5 +181,5 @@ async def test_client_sees_in_cell_write_and_read_as_their_own_calls(tmp_path):
     assert any(str(target) in t for t in texts), texts
     # The read reached the MODEL too, but only because the cell printed it —
     # the artifact on the sibling call is the client's channel, not the LLM's.
-    assert any("1→hello from the kernel" in t for t in texts), texts
+    assert any("1│hello from the kernel" in t for t in texts), texts
     assert not [c for c in (exec_done.content or []) if c.type == "diff"]

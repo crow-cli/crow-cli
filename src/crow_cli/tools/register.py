@@ -345,8 +345,8 @@ def subtool(tool: str, mode: str | None = None):
         async def wrapper(*args, **kwargs):
             ctx = current_cell() or CellContext()
             call_args = _bind_args(fn, args, kwargs)
-            # Multi-mode tools (vision) pass mode as a runtime arg; the
-            # decorator's static mode is the fallback for single-mode tools.
+            # Namespace tools (fs.read, proc.run, ...) carry a static mode on
+            # the decorator; a runtime `mode` arg, if ever present, wins.
             call_mode = call_args.get("mode") or mode
             started = time.time()
             try:

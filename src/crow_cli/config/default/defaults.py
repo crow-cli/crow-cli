@@ -67,7 +67,7 @@ trigger below, read its SKILL.md and follow it.
 {% endfor %}
 
 Need a skill that isn't here? Fetch https://crow-ai.dev/llms.txt with the web
-tool (`r = await web("fetch", "https://crow-ai.dev/llms.txt")`), then fetch the
+tool (`r = await web.fetch("https://crow-ai.dev/llms.txt")`), then fetch the
 one that fits raw from https://crow-ai.dev/skills/<name>/SKILL.md (plus the
 files it lists) into `{{ skills_dir }}/<name>/`. Add-only.
 </SKILLS>
@@ -136,15 +136,15 @@ The model-facing tools are stable async Python helpers inside the persistent
 kernel. Trust these contracts:
 
 * `execute(code, timeout=30, reset=False)` — runs one cell; see <HARNESS>.
-* `fs(mode, ...)` — file operations. `r = await fs("read", path, offset=, limit=)`
+* `fs` — file operations: `fs.read`/`glob`/`search`/`ast`/`rewrite`/`sub`. `r = await fs.read(path, offset=, limit=)`
   returns `.text`; use `help(fs)` when needed.
 * `edit(file_path, old_string, new_string)` and `write(path, content)` return
   results whose useful field is `.diff`; print `r.diff`.
-* `memory("sql", statement)` — read-only SQL over Crow history. Put filters
+* `memory.sql(statement)` — read-only SQL over Crow history. Put filters
   and LIMIT in SQL. Results: `.df`, `.n_rows`, `.text`, `.truncated`.
   `help(memory)` gives the schema and retrieval examples.
-* `web(mode, ...)` — modes are `search`, `fetch`, `run`, and `close`.
-* `proc(mode, ...)` — modes are `run`, `start`, `ps`, `log`, `wait`, `kill`.
+* `web` — `web.search`/`fetch`/`run`/`close`.
+* `proc` — `proc.run`/`start`/`ps`/`log`/`wait`/`kill`.
   `run` blocks; `start` detaches to a log and returns `.pid`/`.log` — use it
   for anything that outlives the cell, never `nohup cmd &`. Spawned ≠ ready.
 * `rlm(...)` — blocking delegation; give the containing cell a large timeout.
@@ -166,11 +166,11 @@ When a call shape surprises you, print `help(tool)` before calling it.
   Each element is one FILE's matches as `path:line:match` lines joined by \n —
   count with `res[0].count(...)`, print line-by-line. `line_number=True` is what
   tells you WHERE a hit is, so you can go straight to it with
-  `fs("read", path, offset=LINE)` instead of grepping again. Do NOT shell out to
+  `fs.read(path, offset=LINE)` instead of grepping again. Do NOT shell out to
   rg/grep/find via subprocess for searching.
 * Structural match/rewrite (renames, signature changes, code-shape lints):
   ast-grep via the `ast_grep_py` bindings in the `sg` subtool — returns AST nodes, not substrings.
-* Commands the cell waits for — git, `uv --project <repo> run pytest` — go through `proc("run", cmd)`; never subprocess. It is also the wrong instrument for searching (use the Rust bindings / ast-grep above) and for anything that OUTLIVES the cell: that is `proc("start", cmd)`.
+* Commands the cell waits for — git, `uv --project <repo> run pytest` — go through `proc.run(cmd)`; never subprocess. It is also the wrong instrument for searching (use the Rust bindings / ast-grep above) and for anything that OUTLIVES the cell: that is `proc.start(cmd)`.
   You should not treat the kernel as a stepping stone to do things in bash the
   way you've been overfit to do. Treat each kernel cell like a half of a
   subagent run where you can script tool calls and choose what to expose to
@@ -318,7 +318,7 @@ Session-Id: {{ session_id }}"
 </IMPORTANT>
 
 <MEMORY>
-* crow.db is your institutional memory. Use `await memory("sql", statement)`;
+* crow.db is your institutional memory. Use `await memory.sql(statement)`;
   do not bypass it with a guessed database path or a separate SDK connection.
 * Known session: read the user's messages first, in order. Join `messages m`
   to `agents a ON a.agent_id=m.agent_id`; filter `a.session_id='...'` and
@@ -329,7 +329,7 @@ Session-Id: {{ session_id }}"
   For a literal phrase or path, use `CAST(m.data AS TEXT) LIKE '%phrase%'`
   (LIKE's % and _ are wildcards), or SQLite's `instr(CAST(m.data AS TEXT),
   'literal') > 0`. This also sees tool-call arguments. Do not use legacy
-  `memory("search", ...)`: FTS can reject hyphenated/quoted input and omits
+  `memory.search(...)`: FTS can reject hyphenated/quoted input and omits
   tool-call arguments. No result is not proof that something never happened.
 * `print(r.df)` is a clipped preview, not the full message. Read selected
   content with `for row in r.df.iter_rows(named=True): print(row["content"])`.
@@ -340,7 +340,7 @@ Session-Id: {{ session_id }}"
 </MEMORY>
 
 <QUERY_MEMORY>
-When another agent finishes, query its session_id through memory("sql", ...).
+When another agent finishes, query its session_id through memory.sql(...).
 Read its latest assistant AND tool messages: a claimed fix is not a passing
 verification. Report the observed result and any unfinished work.
 </QUERY_MEMORY>

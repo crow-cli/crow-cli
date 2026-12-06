@@ -221,7 +221,7 @@ def _transcript(engine, session="child"):
 
 def test_the_answer_is_the_trunks_highest_agent(tmp_path):
     """Not the fork's, and not the first turn's: the trunk's last word, which
-    is the same read memory("list", session_id=...) resolves."""
+    is the same read memory.list(session_id=...) resolves."""
     _, engine = _rail(tmp_path)
     _transcript(engine)
     assert _child_answer(engine, "child") == "the answer"
@@ -440,7 +440,7 @@ def test_an_async_launch_reads_like_a_handle():
     assert r.waited is False and r.poked is False
     assert "no result yet" in r.text
     assert "will not grow one" in r.text
-    assert 'memory("list", session_id="cool-otter")' in r.text
+    assert 'memory.list(session_id="cool-otter")' in r.text
     assert 'task_read("task-4")' in r.text
     assert r.acp_payload() == {
         "content": "text", "text": r.text, "subject": "task-4",

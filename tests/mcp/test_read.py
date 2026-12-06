@@ -34,9 +34,9 @@ class TestFormatWithLineNumbers:
     def test_basic_numbering(self):
         out = _format_with_line_numbers("a\nb\nc")
         lines = out.split("\n")
-        assert lines[0].endswith("→a")
-        assert lines[1].endswith("→b")
-        assert lines[2].endswith("→c")
+        assert lines[0].endswith("│a")
+        assert lines[1].endswith("│b")
+        assert lines[2].endswith("│c")
 
     def test_offset_and_limit(self):
         content = "\n".join(f"line{i}" for i in range(1, 11))  # line1..line10
@@ -62,7 +62,7 @@ class TestReadTool:
         p.write_text("hello\nworld\n")
         out = await read(file_path=str(p))
         assert "hello" in out and "world" in out
-        assert "→" in out
+        assert "│" in out
 
     async def test_read_missing(self, tmp_path):
         out = await read(file_path=str(tmp_path / "nope.txt"))

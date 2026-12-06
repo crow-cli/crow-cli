@@ -58,7 +58,7 @@ def _tree(root):
 async def test_read_returns_numbered_window(tmp_path):
     target = tmp_path / "f.py"
     target.write_text("one\ntwo\nthree\n")
-    r = await fs("read", str(target))
+    r = await fs.read(str(target))
 
     assert isinstance(r, FileResult) and r
     assert r.content == "one\ntwo\nthree"
@@ -77,7 +77,7 @@ async def test_read_returns_numbered_window(tmp_path):
 async def test_read_offset_and_limit_page(tmp_path):
     target = tmp_path / "f.txt"
     target.write_text("\n".join(str(i) for i in range(1, 11)) + "\n")
-    r = await fs("read", str(target), offset=3, limit=4)
+    r = await fs.read(str(target), offset=3, limit=4)
 
     assert r.content == "3\n4\n5\n6"
     assert (r.offset, r.shown, r.lines, r.truncated) == (3, 4, 10, True)
@@ -89,7 +89,7 @@ async def test_read_offset_and_limit_page(tmp_path):
 async def test_read_past_eof_is_empty_not_truncated(tmp_path):
     target = tmp_path / "f.txt"
     target.write_text("one\ntwo\n")
-    r = await fs("read", str(target), offset=99)
+    r = await fs.read(str(target), offset=99)
     assert (r.content, r.shown) == ("", 0)
     assert r.offset == 3  # clamped to one past the last line
     assert r.truncated is False
@@ -100,23 +100,23 @@ async def test_read_image_points_at_vision(tmp_path):
     png = tmp_path / "shot.png"
     png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
     with pytest.raises(FsError, match=r"vision.file\(path="):
-        await fs("read", str(png))
+        await fs.read(str(png))
 
 
 @pytest.mark.asyncio
 async def test_read_directory_points_at_glob(tmp_path):
-    with pytest.raises(FsError, match=r"fs\(mode='glob'"):
-        await fs("read", str(tmp_path))
+    with pytest.raises(FsError, match=r"fs.glob\(path="):
+        await fs.read(str(tmp_path))
 
 
 @pytest.mark.asyncio
 async def test_read_missing_and_binary_raise(tmp_path):
     with pytest.raises(FsError, match="does not exist"):
-        await fs("read", str(tmp_path / "nope.py"))
+        await fs.read(str(tmp_path / "nope.py"))
     binary = tmp_path / "blob.bin"
     binary.write_bytes(bytes(range(1, 32)) * 40)
     with pytest.raises(FsError, match="binary"):
-        await fs("read", str(binary))
+        await fs.read(str(binary))
 
 
 @pytest.mark.asyncio
@@ -124,11 +124,11 @@ async def test_read_records_entry(tmp_path):
     begin_cell(session_id="s1", parent_tool_call_id="t/c")
     target = tmp_path / "f.txt"
     target.write_text("x\n")
-    await fs("read", str(target))
+    await fs.read(str(target))
     assert [(e.tool, e.mode, e.status, e.result_kind) for e in pending()] == [
         ("fs", "read", "completed", "read")
     ]
-    assert pending()[0].args["mode"] == "read"
+    assert pending()[0].mode == "read"
     assert pending()[0].args["path"] == str(target)
 
 
@@ -136,7 +136,7 @@ async def test_read_records_entry(tmp_path):
 async def test_read_failure_records_failed(tmp_path):
     begin_cell(session_id="s1", parent_tool_call_id="t/c")
     with pytest.raises(FsError):
-        await fs("read", str(tmp_path / "nope.py"))
+        await fs.read(str(tmp_path / "nope.py"))
     assert [(e.tool, e.mode, e.status) for e in pending()] == [
         ("fs", "read", "failed")
     ]
@@ -151,7 +151,7 @@ async def test_read_writes_through_its_row(tmp_path):
 
     target = tmp_path / "f.txt"
     target.write_text("hello\n")
-    await fs("read", str(target))
+    await fs.read(str(target))
 
     engine = create_engine(db_uri)
     with sessionmaker(engine)() as session:
@@ -182,7 +182,7 @@ async def test_glob_patterns_are_root_relative_not_cwd_relative(tmp_path, monkey
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)
 
-    r = await fs("glob", str(root), "src/*.py")
+    r = await fs.glob(str(root), "src/*.py")
 
     assert isinstance(r, GlobResult) and r
     assert r.paths == [str(root / "src" / "a.py")]
@@ -196,7 +196,7 @@ async def test_glob_patterns_are_root_relative_not_cwd_relative(tmp_path, monkey
 async def test_glob_defaults_to_the_kernel_cwd(tmp_path, monkeypatch):
     root = _tree(tmp_path / "proj")
     monkeypatch.chdir(root)
-    r = await fs("glob", pattern="**/*.py")
+    r = await fs.glob(pattern="**/*.py")
     assert sorted(r.paths) == [str(root / "src" / "a.py"), str(root / "tests" / "c.py")]
     assert r.root == str(root)
 
@@ -213,7 +213,7 @@ async def test_glob_is_gitignore_aware_and_always_skips_venv(tmp_path):
     (root / "__pycache__" / "cached.py").write_text("z = 3\n")
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
 
-    r = await fs("glob", str(root), "**/*.py")
+    r = await fs.glob(str(root), "**/*.py")
 
     assert sorted(r.paths) == [str(root / "src" / "a.py"), str(root / "tests" / "c.py")]
 
@@ -221,14 +221,14 @@ async def test_glob_is_gitignore_aware_and_always_skips_venv(tmp_path):
 @pytest.mark.asyncio
 async def test_glob_limit_truncates(tmp_path):
     root = _tree(tmp_path / "proj")
-    r = await fs("glob", str(root), "**/*.py", limit=1)
+    r = await fs.glob(str(root), "**/*.py", limit=1)
     assert len(r.paths) == 1 and r.truncated is True
 
 
 @pytest.mark.asyncio
 async def test_glob_no_match_is_empty_and_truthy(tmp_path):
     root = _tree(tmp_path / "proj")
-    r = await fs("glob", str(root), "**/*.rs")
+    r = await fs.glob(str(root), "**/*.rs")
     assert r.paths == [] and r.truncated is False and r
     assert r.acp_payload()["text"] == "no files match **/*.rs"
 
@@ -239,7 +239,7 @@ async def test_glob_no_match_is_empty_and_truthy(tmp_path):
 @pytest.mark.asyncio
 async def test_search_returns_structured_matches(tmp_path):
     root = _tree(tmp_path / "proj")
-    r = await fs("search", str(root), r"def \w+\(")
+    r = await fs.search(str(root), r"def \w+\(")
 
     assert isinstance(r, SearchResult) and r
     assert r.matches == [
@@ -258,7 +258,7 @@ async def test_search_paths_dedupe_in_hit_order(tmp_path):
     root.mkdir()
     (root / "many.py").write_text("hit\nhit\nhit\n")
     (root / "one.py").write_text("hit\n")
-    r = await fs("search", str(root), "hit")
+    r = await fs.search(str(root), "hit")
     assert len(r.matches) == 4
     assert r.paths == [str(root / "many.py"), str(root / "one.py")]
 
@@ -266,9 +266,9 @@ async def test_search_paths_dedupe_in_hit_order(tmp_path):
 @pytest.mark.asyncio
 async def test_search_file_pattern_filters(tmp_path):
     root = _tree(tmp_path / "proj")
-    r = await fs("search", str(root), "return", file_pattern="*.py")
+    r = await fs.search(str(root), "return", file_pattern="*.py")
     assert len(r.matches) == 2
-    r = await fs("search", str(root), "beta", file_pattern="*.py")
+    r = await fs.search(str(root), "beta", file_pattern="*.py")
     assert r.matches == []  # b.txt filtered out
 
 
@@ -277,14 +277,14 @@ async def test_search_limit_truncates(tmp_path):
     root = tmp_path / "proj"
     root.mkdir()
     (root / "f.txt").write_text("x\n" * 10)
-    r = await fs("search", str(root), "x", limit=3)
+    r = await fs.search(str(root), "x", limit=3)
     assert len(r.matches) == 3 and r.truncated is True
 
 
 @pytest.mark.asyncio
 async def test_search_no_matches_payload(tmp_path):
     root = _tree(tmp_path / "proj")
-    r = await fs("search", str(root), "nothing matches this")
+    r = await fs.search(str(root), "nothing matches this")
     assert r.matches == [] and r.text == "" and r
     assert r.acp_payload()["text"] == "no matches for nothing matches this"
 
@@ -293,14 +293,14 @@ async def test_search_no_matches_payload(tmp_path):
 async def test_search_bad_regex_raises(tmp_path):
     root = _tree(tmp_path / "proj")
     with pytest.raises(FsError, match="ripgrep failed"):
-        await fs("search", str(root), "def (unclosed")
+        await fs.search(str(root), "def (unclosed")
 
 
 @pytest.mark.asyncio
 async def test_search_records_mode_and_kind(tmp_path):
     begin_cell(session_id="s1", parent_tool_call_id="t/c")
     root = _tree(tmp_path / "proj")
-    await fs("search", str(root), "alpha")
+    await fs.search(str(root), "alpha")
     assert [(e.tool, e.mode, e.status, e.result_kind) for e in pending()] == [
         ("fs", "search", "completed", "search")
     ]
@@ -333,7 +333,7 @@ JOIN = "os.path.join($A, $B)"
 @pytest.mark.asyncio
 async def test_ast_finds_structural_matches_across_languages(tmp_path):
     root = _ast_tree(tmp_path / "proj")
-    r = await fs("ast", str(root), JOIN)
+    r = await fs.ast(str(root), JOIN)
 
     assert isinstance(r, SearchResult) and r
     assert [(m.path, m.line, m.text) for m in r.matches] == [
@@ -356,7 +356,7 @@ async def test_ast_matches_span_lines_are_collapsed_and_capped(tmp_path):
     root = tmp_path / "proj"
     root.mkdir()
     (root / "f.py").write_text("def alpha(x):\n    return x + 1\n")
-    r = await fs("ast", str(root), "def $F($$$A): $$$B")
+    r = await fs.ast(str(root), "def $F($$$A): $$$B")
     assert len(r.matches) == 1
     assert r.matches[0].line == 1
     assert r.matches[0].text == "def alpha(x): return x + 1"  # whitespace collapsed
@@ -365,17 +365,17 @@ async def test_ast_matches_span_lines_are_collapsed_and_capped(tmp_path):
 @pytest.mark.asyncio
 async def test_ast_lang_and_file_pattern_narrow_the_walk(tmp_path):
     root = _ast_tree(tmp_path / "proj")
-    r = await fs("ast", str(root), JOIN, lang="python")
+    r = await fs.ast(str(root), JOIN, lang="python")
     assert r.paths == [str(root / "pkg" / "one.py"), str(root / "pkg" / "two.py")]
 
-    r = await fs("ast", str(root), JOIN, file_pattern="one.py")
+    r = await fs.ast(str(root), JOIN, file_pattern="one.py")
     assert r.paths == [str(root / "pkg" / "one.py")]
 
 
 @pytest.mark.asyncio
 async def test_ast_limit_truncates(tmp_path):
     root = _ast_tree(tmp_path / "proj")
-    r = await fs("ast", str(root), JOIN, limit=2)
+    r = await fs.ast(str(root), JOIN, limit=2)
     assert len(r.matches) == 2 and r.truncated is True
 
 
@@ -387,9 +387,9 @@ async def test_ast_unsupported_language_raises_before_the_binding_panics(tmp_pat
     root = _ast_tree(tmp_path / "proj")
     for lang in ("sql", "toml", "vue", "zig", "r", "python3"):
         with pytest.raises(FsError, match="unsupported ast language"):
-            await fs("ast", str(root), JOIN, lang=lang)
+            await fs.ast(str(root), JOIN, lang=lang)
     with pytest.raises(FsError) as info:
-        await fs("ast", str(root), JOIN, lang="sql")
+        await fs.ast(str(root), JOIN, lang="sql")
     assert "python" in str(info.value) and "javascript" in str(info.value)
 
 
@@ -397,14 +397,14 @@ async def test_ast_unsupported_language_raises_before_the_binding_panics(tmp_pat
 async def test_ast_bad_pattern_raises(tmp_path):
     root = _ast_tree(tmp_path / "proj")
     with pytest.raises(FsError, match=r"cannot match pattern '\$\$\$'"):
-        await fs("ast", str(root), "$$$")
+        await fs.ast(str(root), "$$$")
 
 
 @pytest.mark.asyncio
 async def test_ast_records_mode_and_kind(tmp_path):
     begin_cell(session_id="s1", parent_tool_call_id="t/c")
     root = _ast_tree(tmp_path / "proj")
-    await fs("ast", str(root), JOIN)
+    await fs.ast(str(root), JOIN)
     assert [(e.tool, e.mode, e.status, e.result_kind) for e in pending()] == [
         ("fs", "ast", "completed", "search")
     ]
@@ -418,7 +418,7 @@ async def test_rewrite_transforms_every_matching_file(tmp_path):
     root = _ast_tree(tmp_path / "proj")
     before_one = (root / "pkg" / "one.py").read_text()
 
-    r = await fs("rewrite", str(root), JOIN, rewrite="Path($A) / $B", lang="python")
+    r = await fs.rewrite(str(root), JOIN, rewrite="Path($A) / $B", lang="python")
 
     assert isinstance(r, RewriteResult) and r
     assert (r.changed, r.scanned, r.matches) == (2, 3, 2)
@@ -446,7 +446,7 @@ async def test_rewrite_expands_multi_metavars_as_source_not_joined(tmp_path):
     target = root / "f.py"
     target.write_text("import os\nos.path.join(a, b, c, d)\n")
 
-    r = await fs("rewrite", str(root), "os.path.join($A, $$$REST)", rewrite="Path($A, $$$REST)")
+    r = await fs.rewrite(str(root), "os.path.join($A, $$$REST)", rewrite="Path($A, $$$REST)")
 
     assert target.read_text() == "import os\nPath(a, b, c, d)\n"
     assert r.matches == 1
@@ -461,9 +461,7 @@ async def test_rewrite_leaves_uncaptured_dollars_alone(tmp_path):
     target = root / "app.js"
     target.write_text("const t = `${name}/x`;\nfoo(a, b);\n")
 
-    await fs(
-        "rewrite",
-        str(root),
+    await fs.rewrite(str(root),
         "foo($A, $B)",
         rewrite="bar($A, $B, `${extra}`)",
         lang="javascript",
@@ -477,7 +475,7 @@ async def test_rewrite_no_match_changes_nothing(tmp_path):
     root = _ast_tree(tmp_path / "proj")
     before = {p: p.read_text() for p in sorted(root.rglob("*.py"))}
 
-    r = await fs("rewrite", str(root), "requests.get($URL)", rewrite="httpx.get($URL)")
+    r = await fs.rewrite(str(root), "requests.get($URL)", rewrite="httpx.get($URL)")
 
     assert r.changed == 0 and r.files == [] and r.paths == [] and r
     # No lang=, so every mapped extension was parsed: 3 .py + app.js + notes.md.
@@ -492,7 +490,7 @@ async def test_rewrite_records_one_write_row_per_file_plus_the_operation(tmp_pat
     begin_cell(session_id="s1", parent_tool_call_id="t/c")
     root = _ast_tree(tmp_path / "proj")
 
-    await fs("rewrite", str(root), JOIN, rewrite="Path($A) / $B", lang="python")
+    await fs.rewrite(str(root), JOIN, rewrite="Path($A) / $B", lang="python")
 
     assert [(e.tool, e.mode, e.status, e.result_kind) for e in pending()] == [
         ("write", None, "completed", "diff"),
@@ -508,7 +506,7 @@ async def test_rewrite_preimages_ride_the_edit_results(tmp_path):
     root = _ast_tree(tmp_path / "proj")
     before = (root / "pkg" / "one.py").read_text()
 
-    r = await fs("rewrite", str(root), JOIN, rewrite="Path($A) / $B", lang="python")
+    r = await fs.rewrite(str(root), JOIN, rewrite="Path($A) / $B", lang="python")
 
     by_path = {f.path: f for f in r.files}
     assert by_path[str(root / "pkg" / "one.py")].old_text == before
@@ -527,7 +525,7 @@ async def test_rewrite_bad_pattern_writes_nothing(tmp_path):
     (root / "a.py").write_text("os.path.join(a, b)\n")
     (root / "b.py").write_text("x = 1\n")
     with pytest.raises(FsError, match="cannot match pattern"):
-        await fs("rewrite", str(root), "$$$", rewrite="y")
+        await fs.rewrite(str(root), "$$$", rewrite="y")
     assert (root / "a.py").read_text() == "os.path.join(a, b)\n"
 
 
@@ -555,7 +553,7 @@ def _grammarless_tree(root):
 async def test_sub_replaces_across_files_ast_cannot_parse(tmp_path):
     root = _grammarless_tree(tmp_path / "proj")
 
-    r = await fs("sub", str(root), pattern="OLD_ENV", rewrite="NEW_ENV")
+    r = await fs.sub(str(root), pattern="OLD_ENV", rewrite="NEW_ENV")
 
     assert isinstance(r, RewriteResult) and r
     assert (r.changed, r.scanned, r.matches) == (3, 4, 4)
@@ -581,8 +579,7 @@ async def test_sub_respects_gitignore_and_file_pattern(tmp_path):
     (root / "ignored" / "skip.toml").write_text('env_name = "OLD_ENV"\n')
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
 
-    r = await fs(
-        "sub", str(root), "OLD_ENV", rewrite="NEW_ENV", file_pattern="*.toml"
+    r = await fs.sub(str(root), "OLD_ENV", rewrite="NEW_ENV", file_pattern="*.toml"
     )
 
     assert sorted(Path(p).name for p in r.paths) == ["dev.toml", "prod.toml"]
@@ -601,9 +598,9 @@ async def test_sub_expands_python_replacement_templates(tmp_path):
     numeric.write_text('who = "OLD_ENV"\n')
     named.write_text('who = "OLD_ENV"\n')
 
-    await fs("sub", str(root), r"(\w+) = \"(OLD_ENV)\"", rewrite=r"\2 for \1",
+    await fs.sub(str(root), r"(\w+) = \"(OLD_ENV)\"", rewrite=r"\2 for \1",
              file_pattern="a.toml")
-    await fs("sub", str(root), r"(?P<k>\w+) = \"(?P<v>OLD_ENV)\"",
+    await fs.sub(str(root), r"(?P<k>\w+) = \"(?P<v>OLD_ENV)\"",
              rewrite=r"\g<v>/\g<k>", file_pattern="b.toml")
 
     assert numeric.read_text() == 'OLD_ENV for who\n'
@@ -615,7 +612,7 @@ async def test_sub_records_one_write_row_per_file_plus_the_operation(tmp_path):
     begin_cell(session_id="s1", parent_tool_call_id="t/c")
     root = _grammarless_tree(tmp_path / "proj")
 
-    await fs("sub", str(root), "OLD_ENV", rewrite="NEW_ENV")
+    await fs.sub(str(root), "OLD_ENV", rewrite="NEW_ENV")
 
     assert [(e.tool, e.mode, e.status, e.result_kind) for e in pending()] == [
         ("write", None, "completed", "diff"),
@@ -629,7 +626,7 @@ async def test_sub_records_one_write_row_per_file_plus_the_operation(tmp_path):
 async def test_sub_no_match_changes_nothing_but_still_reports(tmp_path):
     root = _grammarless_tree(tmp_path / "proj")
 
-    r = await fs("sub", str(root), "NOT_PRESENT", rewrite="x")
+    r = await fs.sub(str(root), "NOT_PRESENT", rewrite="x")
 
     assert (r.changed, r.matches, r.scanned) == (0, 0, 4)
     assert r.files == [] and r.diff == "" and r
@@ -641,7 +638,7 @@ async def test_sub_bad_regex_raises_and_writes_nothing(tmp_path):
     root = _grammarless_tree(tmp_path / "proj")
 
     with pytest.raises(FsError, match="cannot compile pattern"):
-        await fs("sub", str(root), "OLD_ENV[", rewrite="x")
+        await fs.sub(str(root), "OLD_ENV[", rewrite="x")
 
     assert 'env_name = "OLD_ENV"' in (root / "config" / "dev.toml").read_text()
 
@@ -655,9 +652,9 @@ async def test_sub_bad_replacement_template_is_an_fserror(tmp_path):
     root = _grammarless_tree(tmp_path / "proj")
 
     with pytest.raises(FsError, match=r"cannot apply replacement.*group reference 9"):
-        await fs("sub", str(root), r"(OLD)_ENV", rewrite=r"\9")
+        await fs.sub(str(root), r"(OLD)_ENV", rewrite=r"\9")
     with pytest.raises(FsError, match=r"cannot apply replacement.*unknown group name"):
-        await fs("sub", str(root), r"(OLD)_ENV", rewrite=r"\g<nope>")
+        await fs.sub(str(root), r"(OLD)_ENV", rewrite=r"\g<nope>")
     assert 'env_name = "OLD_ENV"' in (root / "config" / "dev.toml").read_text()
 
 
@@ -665,8 +662,8 @@ async def test_sub_bad_replacement_template_is_an_fserror(tmp_path):
 async def test_sub_refuses_a_grammar(tmp_path):
     root = _grammarless_tree(tmp_path / "proj")
 
-    with pytest.raises(FsError, match="takes a regex, not a grammar"):
-        await fs("sub", str(root), "OLD_ENV", rewrite="x", lang="python")
+    with pytest.raises(TypeError):
+        await fs.sub(str(root), "OLD_ENV", rewrite="x", lang="python")
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
@@ -680,7 +677,7 @@ async def test_sub_refuses_an_unwritable_file_before_writing_any(tmp_path):
     b.chmod(0o444)
     try:
         with pytest.raises(FsError, match="permission denied.*nothing was written"):
-            await fs("sub", str(root), "OLD", rewrite="NEW")
+            await fs.sub(str(root), "OLD", rewrite="NEW")
         assert a.read_text() == 'x = "OLD"\n'
         # The plan failed, so no write() ran: one failed row and nothing else.
         assert [(e.tool, e.status) for e in pending()] == [("fs", "failed")]
@@ -696,7 +693,7 @@ async def test_dry_run_plans_a_sub_and_writes_nothing(tmp_path):
     root = _grammarless_tree(tmp_path / "proj")
     before = {p: p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
 
-    r = await fs("sub", str(root), "OLD_ENV", rewrite="NEW_ENV", dry_run=True)
+    r = await fs.sub(str(root), "OLD_ENV", rewrite="NEW_ENV", dry_run=True)
 
     assert r.dry_run is True and (r.changed, r.matches, r.scanned) == (3, 4, 4)
     assert r.summary.startswith("[DRY RUN] would rewrite")
@@ -715,8 +712,7 @@ async def test_dry_run_plans_a_rewrite_and_writes_nothing(tmp_path):
     root = _ast_tree(tmp_path / "proj")
     before = (root / "pkg" / "one.py").read_text()
 
-    r = await fs(
-        "rewrite", str(root), JOIN, rewrite="Path($A) / $B", lang="python",
+    r = await fs.rewrite(str(root), JOIN, rewrite="Path($A) / $B", lang="python",
         dry_run=True,
     )
 
@@ -735,8 +731,8 @@ async def test_a_dry_run_diff_is_the_diff_the_real_run_produces(tmp_path):
     same a/ b/ prefixes — so dry_run is a preview, not an approximation."""
     root = _grammarless_tree(tmp_path / "proj")
 
-    dry = await fs("sub", str(root), "OLD_ENV", rewrite="NEW_ENV", dry_run=True)
-    real = await fs("sub", str(root), "OLD_ENV", rewrite="NEW_ENV")
+    dry = await fs.sub(str(root), "OLD_ENV", rewrite="NEW_ENV", dry_run=True)
+    real = await fs.sub(str(root), "OLD_ENV", rewrite="NEW_ENV")
 
     assert dry.diff == real.diff
     assert [f.path for f in dry.files] == [f.path for f in real.files]
@@ -747,18 +743,18 @@ async def test_a_dry_run_diff_is_the_diff_the_real_run_produces(tmp_path):
 
 @pytest.mark.asyncio
 async def test_dry_run_is_refused_by_the_modes_that_do_not_write(tmp_path):
-    """Checked before any mode runs, so read cannot quietly ignore it: the
-    guard used to live inside the walk branch and mode='read' never saw it."""
+    """dry_run is a parameter only of the methods that write; the read-only
+    methods do not accept it, so passing it is a TypeError, not a quiet drop."""
     root = _grammarless_tree(tmp_path / "proj")
 
-    with pytest.raises(FsError, match=r"dry_run= is for the modes that write, not 'read'"):
-        await fs("read", str(root / "notes.ini"), dry_run=True)
-    with pytest.raises(FsError, match=r"not 'glob'"):
-        await fs("glob", str(root), "**/*.toml", dry_run=True)
-    with pytest.raises(FsError, match=r"not 'search'"):
-        await fs("search", str(root), "OLD", dry_run=True)
-    with pytest.raises(FsError, match=r"not 'ast'"):
-        await fs("ast", str(root), JOIN, dry_run=True)
+    with pytest.raises(TypeError):
+        await fs.read(str(root / "notes.ini"), dry_run=True)
+    with pytest.raises(TypeError):
+        await fs.glob(str(root), "**/*.toml", dry_run=True)
+    with pytest.raises(TypeError):
+        await fs.search(str(root), "OLD", dry_run=True)
+    with pytest.raises(TypeError):
+        await fs.ast(str(root), JOIN, dry_run=True)
 
 
 # --- dispatch --------------------------------------------------------------
@@ -766,26 +762,30 @@ async def test_dry_run_is_refused_by_the_modes_that_do_not_write(tmp_path):
 
 @pytest.mark.asyncio
 async def test_mode_dispatch_errors(tmp_path):
-    with pytest.raises(FsError, match="unknown fs mode"):
-        await fs("stat", str(tmp_path))
     with pytest.raises(FsError, match="requires path"):
-        await fs("read")
+        await fs.read()
     with pytest.raises(FsError, match="requires pattern"):
-        await fs("glob", str(tmp_path))
+        await fs.glob(str(tmp_path))
     with pytest.raises(FsError, match="requires pattern"):
-        await fs("search", str(tmp_path))
+        await fs.search(str(tmp_path))
     with pytest.raises(FsError, match="requires pattern"):
-        await fs("ast", str(tmp_path))
+        await fs.ast(str(tmp_path))
     with pytest.raises(FsError, match="requires pattern"):
-        await fs("sub", str(tmp_path))
+        await fs.sub(str(tmp_path))
     with pytest.raises(FsError, match="requires rewrite"):
-        await fs("rewrite", str(tmp_path), "os.path.join($A, $B)")
+        await fs.rewrite(str(tmp_path), "os.path.join($A, $B)")
     with pytest.raises(FsError, match="requires rewrite"):
-        await fs("sub", str(tmp_path), "OLD")
+        await fs.sub(str(tmp_path), "OLD")
     with pytest.raises(FsError, match="not a directory"):
-        await fs("search", str(tmp_path / "f.txt"), "x")
-    with pytest.raises(FsError, match="unknown fs mode 'stat'"):
-        await fs("stat", str(tmp_path), dry_run=True)
+        await fs.search(str(tmp_path / "f.txt"), "x")
+
+
+@pytest.mark.asyncio
+async def test_string_mode_api_is_gone(tmp_path):
+    with pytest.raises(TypeError):
+        await fs("read", str(tmp_path))
+    with pytest.raises(AttributeError):
+        await fs.stat(str(tmp_path))
 
 
 # --- edge cases found by probing a live kernel ------------------------------
@@ -802,7 +802,7 @@ async def test_read_newline_only_file_counts_its_one_empty_line(tmp_path):
     still rendered "1│"."""
     target = tmp_path / "nl.txt"
     target.write_text("\n")
-    r = await fs("read", str(target))
+    r = await fs.read(str(target))
     assert (r.lines, r.offset, r.shown, r.truncated) == (1, 1, 1, False)
     assert r.content == ""
     assert r.text == "1│"
@@ -814,7 +814,7 @@ async def test_read_limit_zero_is_an_empty_window_with_no_notice(tmp_path):
     nothing and .truncated says it in code."""
     target = tmp_path / "f.txt"
     target.write_text("one\n")
-    r = await fs("read", str(target), limit=0)
+    r = await fs.read(str(target), limit=0)
     assert (r.content, r.text, r.shown) == ("", "", 0)
     assert r.truncated is True
 
@@ -823,7 +823,7 @@ async def test_read_limit_zero_is_an_empty_window_with_no_notice(tmp_path):
 async def test_read_empty_file(tmp_path):
     target = tmp_path / "empty.py"
     target.write_text("")
-    r = await fs("read", str(target))
+    r = await fs.read(str(target))
     assert (r.lines, r.shown, r.content, r.text, r.truncated) == (0, 0, "", "", False)
 
 
@@ -834,7 +834,7 @@ async def test_read_normalizes_line_endings(tmp_path):
     ending in the file."""
     target = tmp_path / "dos.txt"
     target.write_bytes(b"one\r\ntwo\r\n")
-    r = await fs("read", str(target))
+    r = await fs.read(str(target))
     assert r.content == "one\ntwo"
     assert r.text == "1│one\n2│two"
     assert (r.lines, r.shown) == (2, 2)
@@ -844,7 +844,7 @@ async def test_read_normalizes_line_endings(tmp_path):
 async def test_read_caps_a_long_line_in_text_but_not_in_content(tmp_path):
     target = tmp_path / "long.txt"
     target.write_text("x" * 5000 + "\n")
-    r = await fs("read", str(target))
+    r = await fs.read(str(target))
     assert r.text == "1│" + "x" * 2000 + "... [line truncated]"
     assert r.content == "x" * 5000
 
@@ -866,7 +866,7 @@ async def test_rewrite_drops_nested_matches_instead_of_splicing_garbage(tmp_path
     target = root / "nest.py"
     target.write_text("f(g(x))\n")
 
-    r = await fs("rewrite", str(root), "$CALL", rewrite="wrapped($CALL)", lang="python")
+    r = await fs.rewrite(str(root), "$CALL", rewrite="wrapped($CALL)", lang="python")
 
     assert (r.changed, r.matches, r.skipped) == (1, 1, 8)
     assert target.read_text() == "wrapped(f(g(x))\n)"
@@ -882,7 +882,7 @@ async def test_rewrite_keeps_adjacent_matches_that_do_not_overlap(tmp_path):
     target = root / "two.py"
     target.write_text("x = f(1) + f(2)\n")
 
-    r = await fs("rewrite", str(root), "f($N)", rewrite="g($N)", lang="python")
+    r = await fs.rewrite(str(root), "f($N)", rewrite="g($N)", lang="python")
 
     assert (r.matches, r.skipped) == (2, 0)
     assert target.read_text() == "x = g(1) + g(2)\n"
@@ -896,7 +896,7 @@ async def test_search_decodes_a_non_utf8_line_from_rg_base64(tmp_path):
     root.mkdir()
     (root / "latin.txt").write_bytes(b"caf\xe9 na\xefve\n")
 
-    r = await fs("search", str(root), "caf")
+    r = await fs.search(str(root), "caf")
 
     assert len(r.matches) == 1
     assert (r.matches[0].line, r.matches[0].text) == (1, "caf\ufffd na\ufffdve")
@@ -922,7 +922,7 @@ async def test_search_blames_the_file_not_the_root_for_a_non_utf8_name(tmp_path)
     root = tmp_path / "proj"
     weird = _weird_py(root)
 
-    r = await fs("search", str(root), "os.path.join")
+    r = await fs.search(str(root), "os.path.join")
 
     assert len(r.matches) == 1
     assert r.matches[0].path == weird != str(root)
@@ -938,10 +938,10 @@ async def test_glob_and_ast_reach_a_non_utf8_filename(tmp_path):
     root = tmp_path / "proj"
     weird = _weird_py(root)
 
-    g = await fs("glob", str(root), "**/*.py")
+    g = await fs.glob(str(root), "**/*.py")
     assert g.paths == [weird] and os.path.exists(g.paths[0])
 
-    a = await fs("ast", str(root), JOIN)
+    a = await fs.ast(str(root), JOIN)
     assert [m.path for m in a.matches] == [weird]
 
 
@@ -990,7 +990,7 @@ async def test_rewrite_refuses_an_unwritable_file_before_writing_any(tmp_path):
     b.chmod(0o444)
     try:
         with pytest.raises(FsError, match="permission denied.*nothing was written"):
-            await fs("rewrite", str(root), JOIN, rewrite="Path($A) / $B")
+            await fs.rewrite(str(root), JOIN, rewrite="Path($A) / $B")
         assert a.read_text() == "os.path.join(a, b)\n"
         assert b.read_text() == "os.path.join(c, d)\n"
     finally:
@@ -1011,7 +1011,7 @@ async def test_a_non_utf8_path_still_lands_its_row(tmp_path):
     root = tmp_path / "proj"
     weird = _weird_py(root)
 
-    r = await fs("search", str(root), "os.path.join")
+    r = await fs.search(str(root), "os.path.join")
     assert r.matches[0].path == weird  # kernel-side truth, surrogates intact
     assert "\udcff" in pending()[0].acp_payload["text"]
 
@@ -1045,14 +1045,14 @@ async def test_a_negative_limit_is_refused_not_sliced(tmp_path):
     (cap=-1 trips `len(items) > cap` on the very first match)."""
     root = _tree(tmp_path / "proj")
     for coro in (
-        fs("read", str(root / "src" / "a.py"), limit=-1),
-        fs("glob", str(root), "**/*.py", limit=-1),
-        fs("search", str(root), "alpha", limit=-1),
-        fs("ast", str(root), JOIN, limit=-1),
+        fs.read(str(root / "src" / "a.py"), limit=-1),
+        fs.glob(str(root), "**/*.py", limit=-1),
+        fs.search(str(root), "alpha", limit=-1),
+        fs.ast(str(root), JOIN, limit=-1),
     ):
         with pytest.raises(FsError, match="limit must be >= 0"):
             await coro
-    r = await fs("read", str(root / "src" / "a.py"), limit=0)  # 0 is legal
+    r = await fs.read(str(root / "src" / "a.py"), limit=0)  # 0 is legal
     assert (r.shown, r.content) == (0, "")
 
 
@@ -1065,13 +1065,13 @@ async def test_read_refuses_a_pipe_instead_of_blocking_forever(tmp_path):
     fifo = tmp_path / "pipe"
     os.mkfifo(fifo)
     with pytest.raises(FsError, match="Not a regular file"):
-        await asyncio.wait_for(fs("read", str(fifo)), 5)
+        await asyncio.wait_for(fs.read(str(fifo)), 5)
 
     real = tmp_path / "real.txt"
     real.write_text("through a symlink\n")
     link = tmp_path / "link.txt"
     link.symlink_to(real)
-    assert (await fs("read", str(link))).content == "through a symlink"
+    assert (await fs.read(str(link))).content == "through a symlink"
 
 
 @pytest.mark.asyncio
@@ -1127,7 +1127,7 @@ async def test_read_expands_a_leading_tilde(tmp_path, monkeypatch):
     target = tmp_path / "f.txt"
     target.write_text("home\n")
 
-    r = await fs("read", "~/f.txt")
+    r = await fs.read("~/f.txt")
 
     assert r.path == str(target.resolve())
     assert r.content == "home"
@@ -1147,8 +1147,7 @@ async def test_rewrite_expands_metavars_by_character_not_byte_offset(tmp_path):
     first = src.splitlines()[0]
     assert len(first.encode()) != len(first)  # the whole point of the fixture
 
-    r = await fs(
-        "rewrite", str(root), "os.path.join($A, $$$REST)", rewrite="Path($A, $$$REST)"
+    r = await fs.rewrite(str(root), "os.path.join($A, $$$REST)", rewrite="Path($A, $$$REST)"
     )
 
     assert r.matches == 1
@@ -1170,13 +1169,13 @@ async def test_ast_and_rewrite_survive_a_syntax_error(tmp_path):
     fine = root / "fine.py"
     fine.write_text("os.path.join(c, d)\n")
 
-    r = await fs("ast", str(root), JOIN)
+    r = await fs.ast(str(root), JOIN)
     assert [(Path(m.path).name, m.line) for m in r.matches] == [
         ("broken.py", 2),
         ("fine.py", 1),
     ]
 
-    w = await fs("rewrite", str(root), JOIN, rewrite="Path($A) / $B")
+    w = await fs.rewrite(str(root), JOIN, rewrite="Path($A) / $B")
     assert (w.changed, w.matches) == (2, 2)
     assert broken.read_text() == "def f(:\n    Path(a) / b\n"
 
@@ -1197,7 +1196,7 @@ async def test_sub_preserves_crlf_line_endings(tmp_path):
     target = root / "a.toml"
     target.write_bytes(b'x = "OLD"\r\ny = 2\r\nz = 3\r\n')
 
-    r = await fs("sub", str(root), "OLD", rewrite="NEW")
+    r = await fs.sub(str(root), "OLD", rewrite="NEW")
 
     assert target.read_bytes() == b'x = "NEW"\r\ny = 2\r\nz = 3\r\n'
     assert r.files[0].new_text == 'x = "NEW"\r\ny = 2\r\nz = 3\r\n'
@@ -1227,9 +1226,9 @@ async def test_rewrite_preserves_crlf_including_a_multiline_match(tmp_path):
     spanning = root / "n.py"
     spanning.write_bytes(b"def f(a, b):\r\n    return os.path.join(a, b)\r\n")
 
-    single = await fs("rewrite", str(root), JOIN, rewrite="Path($A) / $B",
+    single = await fs.rewrite(str(root), JOIN, rewrite="Path($A) / $B",
                       lang="python", file_pattern="m.py")
-    multi = await fs("rewrite", str(root), "def $F($$$ARGS): $$$BODY",
+    multi = await fs.rewrite(str(root), "def $F($$$ARGS): $$$BODY",
                      rewrite="# $F", lang="python", file_pattern="n.py")
 
     assert one.read_bytes() == b"import os\r\n\r\np = Path(a) / b\r\nq = 2\r\n"
@@ -1247,8 +1246,8 @@ async def test_an_empty_rewrite_deletes_instead_of_being_refused(tmp_path):
     (root / "a.toml").write_text("# TODO: fix this\nx = 1\n")
     (root / "b.py").write_text("import os\np = os.path.join(a, b)\n")
 
-    deleted = await fs("sub", str(root), "TODO: ", rewrite="", file_pattern="*.toml")
-    node = await fs("rewrite", str(root), JOIN, rewrite="", file_pattern="*.py")
+    deleted = await fs.sub(str(root), "TODO: ", rewrite="", file_pattern="*.toml")
+    node = await fs.rewrite(str(root), JOIN, rewrite="", file_pattern="*.py")
 
     assert (root / "a.toml").read_text() == "# fix this\nx = 1\n"
     # The node's range starts at "os", so deleting it leaves the space that
@@ -1265,7 +1264,7 @@ async def test_sub_no_op_replacement_counts_a_match_and_changes_no_file(tmp_path
     but matches > 0 with changed == 0 says that plainly."""
     root = _grammarless_tree(tmp_path / "proj")
 
-    r = await fs("sub", str(root), r"(OLD_ENV)", rewrite=r"\1")
+    r = await fs.sub(str(root), r"(OLD_ENV)", rewrite=r"\1")
 
     assert (r.changed, r.matches, r.scanned) == (0, 4, 4)
     assert r.files == [] and r.diff == "" and r

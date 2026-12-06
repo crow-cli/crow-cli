@@ -67,9 +67,7 @@ _MAX_LINE_LENGTH = 2000
 _BINARY_CHECK_SIZE = 8192
 _MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB
 
-_MODES = ("read", "glob", "search", "ast", "rewrite", "sub")
 # The modes that change files — the only ones dry_run= means anything for.
-_WRITERS = ("rewrite", "sub")
 
 # Per-mode caps when the caller passes no limit: lines, files, matches.
 _DEFAULT_LIMIT = {"read": 2000, "glob": 500, "search": 200}
@@ -215,7 +213,7 @@ def _read(path: Path, offset: int, limit: int) -> FileResult:
         raise FsError(f"File does not exist: {path}")
     if path.is_dir():
         raise FsError(
-            f"Path is a directory: {path} — fs(mode='glob', path={str(path)!r})"
+            f"Path is a directory: {path} — fs.glob(path={str(path)!r})"
             " lists it"
         )
     if not path.is_file():
@@ -752,128 +750,202 @@ async def _sub(
     )
 
 
-@subtool(tool="fs")
-async def fs(
-    mode: str,
-    path: str | None = None,
-    pattern: str | None = None,
-    offset: int = 1,
-    limit: int | None = None,
-    file_pattern: str | None = None,
-    lang: str | None = None,
-    rewrite: str | None = None,
-    dry_run: bool = False,
-):
-    """Read a file, glob for files, search their contents, or replace across
-    a tree — by syntax (ast/rewrite) or by regex (search/sub).
-
-    Args:
-        mode: "read", "glob", "search", "ast", "rewrite" or "sub".
-        path: read — the file. every other mode — the root directory to walk
-            (default: the kernel's cwd). Absolute, or relative to cwd.
-        pattern: glob — a gitignore-style glob ("**/*.py", "tests/*_fs.py").
-            search — a regex (rg's; "(?i)" for case-insensitive). sub — a
-            Python regex (re's; named groups allowed). ast and rewrite — an
-            ast-grep pattern, where $NAME captures one node and $$$NAME
-            captures many ("os.path.join($A, $B)",
-            "def $F($$$ARGS): $$$BODY").
-        offset: read only — 1-indexed first line (default 1).
-        limit: cap per mode — read: lines (2000), glob: files (500), search
-            and ast: matches (200). Result carries .truncated.
-        file_pattern: glob/search/ast/rewrite/sub — restrict the walk to
-            files matching a glob (rg -g, e.g. "*.py").
-        lang: ast/rewrite only — one grammar instead of every mapped
-            extension (python, javascript, typescript, tsx, jsx, rust, go,
-            c, cpp, csharp, java, ruby, html, css, json, yaml, markdown,
-            bash, kotlin, swift, php, lua, scala, elixir, haskell, dart,
-            nix, solidity). Unsupported languages raise — the binding panics
-            on them, so they are refused before they get near it.
-        rewrite: the replacement; ``rewrite=""`` deletes every match.
-            rewrite — ast-grep's own metavariables substituted ($A, $$$ARGS);
-            a $ the pattern did not capture is left alone, so target-language
-            $ syntax survives. sub — a Python replacement template (``\\1``,
-            ``\\g<name>``), NOT ast-grep metavars: two replacement syntaxes
-            would be two ways to be wrong.
-        dry_run: rewrite/sub only — plan every file and report what WOULD
-            change, writing nothing. ``.files`` and ``.diff`` are real, and
-            the client gets no diffs, because a diff view over an untouched
-            file is a lie. Both replace modes plan the WHOLE tree before
-            writing any of it, so a wide pattern is worth a dry run first.
-
-    Returns:
-        read -> FileResult (.content raw, .text line-numbered, .lines,
-        .offset, .shown, .truncated); glob -> GlobResult (.paths,
-        .truncated); search and ast -> SearchResult (.matches of
-        SearchMatch(path, line, text), .paths deduplicated, .text rendered,
-        .truncated); rewrite and sub -> RewriteResult (.files of EditResult,
-        .paths, .changed, .scanned, .matches, .diff, .syntax, .dry_run,
-        .summary).
-
-    Raises:
-        FsError: missing mode/path/pattern/rewrite, directory or image or
-            binary or oversized file on read, unsupported language, lang=
-            with sub, dry_run= on a mode that does not write, a regex that
-            will not compile, a replacement template that will not apply, an
-            unmatchable ast pattern, an unwritable file mid-plan (nothing is
-            written), ripgrep absent, failed or timed out.
-
-    Note:
-        The model sees only what the cell PRINTS — ``print(r.text)`` after a
-        read/search/ast, ``print(r.summary)`` or ``print(r.diff)`` after a
-        rewrite/sub. The client gets its own view regardless: a read arrives
-        as a read-kind call located at the file, glob/search/ast as text, and
-        a rewrite/sub as one edit-kind diff call PER FILE (each went through
-        write()) plus the operation's own summary call. A dry run sends the
-        client nothing but the summary — no file changed, so there is no diff
-        to show.
-    """
-    if mode not in _MODES:
-        raise FsError(
-            f"unknown fs mode {mode!r} — expected one of: {', '.join(_MODES)}"
-        )
-    # Cross-cutting, so it is checked before any mode runs: dry_run means
-    # something only where a file would change.
-    if dry_run and mode not in _WRITERS:
-        raise FsError(f"dry_run= is for the modes that write, not {mode!r}")
-
-    if mode == "read":
-        if not path:
-            raise FsError("mode='read' requires path=")
-        try:
-            target = _resolve_path(path)
-        except ValueError as e:
-            raise FsError(str(e)) from None
-        # Blocking file IO — keep the kernel's loop responsive.
-        return await asyncio.to_thread(_read, target, int(offset), _cap(limit, mode))
-
+def _walk_root(path: str | None, pattern: str | None, mode: str) -> Path:
     if not pattern:
-        raise FsError(f"mode={mode!r} requires pattern=")
-    # `is None`, not falsy: rewrite="" is a deletion (sed's s/x//g), which is
-    # a legitimate thing to ask for and not the same as forgetting the arg.
-    if mode in _WRITERS and rewrite is None:
-        raise FsError(f"mode={mode!r} requires rewrite=")
-    if mode == "sub" and lang is not None:
-        raise FsError(
-            "mode='sub' takes a regex, not a grammar — lang= is for"
-            " 'ast' and 'rewrite'"
-        )
-    if lang is not None and lang not in _LANGS:
-        raise FsError(
-            f"unsupported ast language {lang!r} — expected one of:"
-            f" {', '.join(_LANGS)}"
-        )
+        raise FsError(f"fs.{mode} requires pattern=")
     try:
         root = _resolve_path(path or ".")
     except ValueError as e:
         raise FsError(str(e)) from None
     if not root.is_dir():
         raise FsError(f"not a directory: {root}")
-    if mode == "glob":
-        return await _glob(root, pattern, _cap(limit, mode))
-    if mode == "search":
-        return await _search(root, pattern, _cap(limit, mode), file_pattern)
-    if mode == "ast":
+    return root
+
+
+def _check_lang(lang: str | None) -> None:
+    if lang is not None and lang not in _LANGS:
+        raise FsError(
+            f"unsupported ast language {lang!r} — expected one of:"
+            f" {', '.join(_LANGS)}"
+        )
+
+
+class Fs:
+    """Read a file, glob for files, search their contents, or replace across a
+    tree — by syntax (ast/rewrite) or by regex (search/sub).
+
+    Two replacement syntaxes, so two ways to be wrong: ``rewrite`` uses
+    ast-grep metavariables ($A, $$$ARGS); ``sub`` uses a Python regex template
+    (\\1, \\g<name>). ``rewrite=""`` deletes every match. Both plan the WHOLE
+    tree before writing any of it, so a wide pattern is worth ``dry_run=True``
+    first.
+
+    The model sees only what the cell PRINTS — print(r.text) after a
+    read/search/ast, print(r.summary) or print(r.diff) after a rewrite/sub.
+    The client gets its own view regardless: a read as a read-kind call, a
+    rewrite/sub as one edit-kind diff call PER FILE plus a summary call.
+    """
+
+    @staticmethod
+    @subtool(tool="fs", mode="read")
+    async def read(
+        path: str | None = None, offset: int = 1, limit: int | None = None
+    ) -> FileResult:
+        """Read a file as text. Returns FileResult (.content raw, .text
+        line-numbered, .lines, .offset, .shown, .truncated).
+
+        Args:
+            path: the file. Required. Absolute, or relative to cwd.
+            offset: 1-indexed first line (default 1).
+            limit: lines to show (default 2000).
+
+        Raises:
+            FsError: missing path, or a directory/image/binary/oversized file.
+        """
+        if not path:
+            raise FsError("fs.read requires path=")
+        try:
+            target = _resolve_path(path)
+        except ValueError as e:
+            raise FsError(str(e)) from None
+        return await asyncio.to_thread(_read, target, int(offset), _cap(limit, "read"))
+
+    @staticmethod
+    @subtool(tool="fs", mode="glob")
+    async def glob(
+        path: str | None = None,
+        pattern: str | None = None,
+        limit: int | None = None,
+        file_pattern: str | None = None,
+    ) -> GlobResult:
+        """Glob for files. Returns GlobResult (.paths, .truncated).
+
+        Args:
+            path: root directory to walk (default: cwd).
+            pattern: a gitignore-style glob ("**/*.py"). Required.
+            limit: files to keep (default 500).
+            file_pattern: restrict the walk to files matching a glob.
+
+        Raises:
+            FsError: missing pattern, or path is not a directory.
+        """
+        root = _walk_root(path, pattern, "glob")
+        return await _glob(root, pattern, _cap(limit, "glob"))
+
+    @staticmethod
+    @subtool(tool="fs", mode="search")
+    async def search(
+        path: str | None = None,
+        pattern: str | None = None,
+        limit: int | None = None,
+        file_pattern: str | None = None,
+    ) -> SearchResult:
+        """Search file contents by regex (ripgrep). Returns SearchResult
+        (.matches of SearchMatch(path, line, text), .paths, .text, .truncated).
+
+        Args:
+            path: root directory to walk (default: cwd).
+            pattern: an rg regex ("(?i)" for case-insensitive). Required.
+            limit: matches to keep (default 200).
+            file_pattern: restrict the walk to files matching a glob (rg -g).
+
+        Raises:
+            FsError: missing pattern, a regex that will not compile, ripgrep
+                absent, or path is not a directory.
+        """
+        root = _walk_root(path, pattern, "search")
+        return await _search(root, pattern, _cap(limit, "search"), file_pattern)
+
+    @staticmethod
+    @subtool(tool="fs", mode="ast")
+    async def ast(
+        path: str | None = None,
+        pattern: str | None = None,
+        lang: str | None = None,
+        file_pattern: str | None = None,
+        limit: int | None = None,
+    ) -> SearchResult:
+        """Search by syntax-tree shape (ast-grep). Returns SearchResult.
+
+        Args:
+            path: root directory to walk (default: cwd).
+            pattern: an ast-grep pattern ($NAME one node, $$$NAME many).
+                Required.
+            lang: one grammar instead of every mapped extension.
+            file_pattern: restrict the walk to files matching a glob.
+            limit: matches to keep (default 200).
+
+        Raises:
+            FsError: missing pattern, unsupported language, an unmatchable
+                pattern, or path is not a directory.
+        """
+        root = _walk_root(path, pattern, "ast")
+        _check_lang(lang)
         return await _ast(root, pattern, lang, file_pattern, _cap(limit, "search"))
-    if mode == "sub":
+
+    @staticmethod
+    @subtool(tool="fs", mode="rewrite")
+    async def rewrite(
+        path: str | None = None,
+        pattern: str | None = None,
+        rewrite: str | None = None,
+        lang: str | None = None,
+        file_pattern: str | None = None,
+        dry_run: bool = False,
+    ) -> RewriteResult:
+        """Replace across a tree by syntax (ast-grep). Returns RewriteResult
+        (.files of EditResult, .paths, .changed, .scanned, .matches, .diff,
+        .syntax, .dry_run, .summary).
+
+        Args:
+            path: root directory to walk (default: cwd).
+            pattern: an ast-grep pattern. Required.
+            rewrite: the replacement, ast-grep metavariables substituted
+                ($A, $$$ARGS); "" deletes every match. Required.
+            lang: one grammar instead of every mapped extension.
+            file_pattern: restrict the walk to files matching a glob.
+            dry_run: plan every file and report what WOULD change, writing
+                nothing.
+
+        Raises:
+            FsError: missing pattern/rewrite, unsupported language, an
+                unmatchable pattern, or an unwritable file mid-plan.
+        """
+        root = _walk_root(path, pattern, "rewrite")
+        if rewrite is None:
+            raise FsError("fs.rewrite requires rewrite=")
+        _check_lang(lang)
+        return await _rewrite(root, pattern, rewrite, lang, file_pattern, dry_run)
+
+    @staticmethod
+    @subtool(tool="fs", mode="sub")
+    async def sub(
+        path: str | None = None,
+        pattern: str | None = None,
+        rewrite: str | None = None,
+        file_pattern: str | None = None,
+        dry_run: bool = False,
+    ) -> RewriteResult:
+        """Replace across a tree by regex (Python re). Returns RewriteResult.
+
+        Args:
+            path: root directory to walk (default: cwd).
+            pattern: a Python regex (named groups allowed). Required.
+            rewrite: a Python replacement template (\\1, \\g<name>), NOT
+                ast-grep metavars; "" deletes every match. Required.
+            file_pattern: restrict the walk to files matching a glob.
+            dry_run: plan every file and report what WOULD change, writing
+                nothing.
+
+        Raises:
+            FsError: missing pattern/rewrite, a regex that will not compile, a
+                replacement template that will not apply, or an unwritable
+                file mid-plan.
+        """
+        root = _walk_root(path, pattern, "sub")
+        if rewrite is None:
+            raise FsError("fs.sub requires rewrite=")
         return await _sub(root, pattern, rewrite, file_pattern, dry_run)
-    return await _rewrite(root, pattern, rewrite, lang, file_pattern, dry_run)
+
+
+fs = Fs

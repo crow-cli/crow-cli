@@ -52,7 +52,7 @@ def _format_with_line_numbers(
         if len(line) > MAX_LINE_LENGTH:
             line = line[:MAX_LINE_LENGTH] + "... [line truncated]"
             lines_truncated = True
-        formatted.append(f"{line_number:>{padding}}\u2192{line}")
+        formatted.append(f"{line_number:>{padding}}\u2502{line}")
 
     result = "\n".join(formatted)
 

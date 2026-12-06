@@ -15,7 +15,7 @@ Modes:
 One query per call and no pagination, for the same reason: an MCP tool has to
 return ONE STRING, so web_search took a list of queries and looped over them
 SEQUENTIALLY, and web_fetch sliced pages with start_index/max_length. In a
-kernel the model writes ``asyncio.gather(*[web("search", q) for q in qs])``
+kernel the model writes ``asyncio.gather(*[web.search(q) for q in qs])``
 for real parallelism and ``r.markdown[5000:9000]`` for the next page.
 
 Bodies are STREAMED against a cap, so a 2GB download is refused at 10MB
@@ -73,7 +73,6 @@ from .results import (
     WebSearchResult,
 )
 
-_MODES = ("search", "fetch", "run", "close")
 
 _SEARXNG_URL = "http://localhost:2946"
 _DEFAULT_LIMIT = 10
@@ -338,7 +337,7 @@ async def _fetch(url: str, user_agent: str) -> PageResult:
                 if not _is_texty(content_type):
                     raise WebError(
                         f"{final} is {_mime(content_type) or 'an undeclared type'},"
-                        " not text — web('fetch') reads pages. httpx is ambient:"
+                        " not text — web.fetch() reads pages. httpx is ambient:"
                         " async with httpx.AsyncClient() as c:"
                         " Path('f.pdf').write_bytes((await c.get(url)).content)"
                     )
@@ -532,133 +531,112 @@ async def _close() -> BrowserClosed:
         return BrowserClosed(was_running=await _shutdown())
 
 
-@subtool(tool="web")
-async def web(
-    mode: str,
-    target: str | None = None,
-    limit: int | None = None,
-    user_agent: str | None = None,
-    wait_until: str | None = None,
-    timeout: float | None = None,
-    screenshot: bool | None = None,
-):
+class Web:
     """Search the web, fetch a page from it, or render one in a browser.
 
-    Args:
-        mode: "search", "fetch", "run" or "close".
-        target: search — the query. fetch/run — the URL, scheme included
-            ("example.com" alone is an error, not a guess). close takes none.
-        limit: search only — hits to keep (default 10). SearXNG returns
-            dozens; ``.total`` says how many and ``.truncated`` whether the
-            limit cut it.
-        user_agent: fetch only — default "CrowAgent/1.0". Some sites block
-            obvious bots, and some block everything that is not a browser;
-            for those, mode="run" is the answer (a browser sends its own, and
-            ``r.page.context`` is ambient if you need to change it).
-        wait_until: run only — when the page counts as done: "load"
-            (default), "domcontentloaded", "networkidle" (a SPA that renders
-            after the load event), "commit". playwright's own vocabulary.
-        timeout: run only — seconds to allow the navigation (default 30).
-            Seconds here, not playwright's milliseconds.
-        screenshot: run only — default True: a PNG of the viewport into the
-            ImageStore, riding the row as an image block so a vision model
-            SEES the page. Pass False in a loop over URLs, where one image
-            per page is more context than the pages are worth.
+    fetch or run? fetch is httpx: fast, no browser, right for anything
+    server-rendered. run is chromium: slower, and the only way to get what
+    JavaScript builds or to be seen as a browser rather than a bot.
+    ``.rendered`` on the result says which one happened.
 
-    Returns:
-        search -> WebSearchResult (.hits of WebHit(url, title, content,
-        score, engines, published), .urls, .answers, .infoboxes,
-        .suggestions, .corrections, .unresponsive, .total, .truncated);
-        fetch/run -> PageResult (.markdown the whole extraction, .html the
-        whole body — the RENDERED DOM for run — .title, .url final after
-        redirects, .status, .content_type, .extracted, .rendered, .chars,
-        .text windowed; run also .screenshot, a VisionResult, and .page, the
-        live playwright Page); close -> BrowserClosed (.was_running).
+    The browser is one chromium and one context for the kernel's lifetime,
+    and ``.page`` is live in the next cell — click, type, wait_for_selector,
+    then read the settled DOM. The NEXT ``run`` closes it and opens a fresh
+    page (cookies and storage survive; the context is the same).
+    ``web.close()`` shuts it all down.
 
-    Raises:
-        WebError: unknown mode, missing or blank target, an argument on the
-            wrong mode, negative limit, non-positive timeout, unknown
-            wait_until, SearXNG unreachable or non-200 or not JSON,
-            DNS/TLS/timeout/missing-scheme on fetch, HTTP >= 400, a non-text
-            content type (a PDF — the message says how to download it
-            instead), a body over 10MB, a browser that cannot start (no
-            chromium binary), a page that will not load, a screenshot with no
-            ImageStore to put it in.
-
-    Note:
-        The model sees only what the cell PRINTS — ``print(r.text)`` after
-        any mode. ``.markdown`` is the WHOLE page: slice it
-        (``r.markdown[5000:9000]``) rather than paginating, and gather
-        several searches (``asyncio.gather(*[web("search", q) for q in qs])``)
-        rather than passing a list. Print ``.unresponsive`` too — engines
-        down looks exactly like a bad query if you don't.
-
-        fetch or run? fetch is httpx: fast, no browser, right for anything
-        server-rendered. run is chromium: slower, and the only way to get
-        what JavaScript builds or to be seen as a browser rather than a bot.
-        ``.rendered`` on the result says which one happened.
-
-        The browser is one chromium and one context for the kernel's
-        lifetime, and ``.page`` is live in the next cell — click, type,
-        wait_for_selector, then read the settled DOM with ``await
-        r.page.content()``. The NEXT ``run`` closes it and opens a fresh
-        page, so finish with a page before navigating again (cookies and
-        storage survive; the context is the same). Everything playwright
-        does is ambient; this tool starts the browser, navigates, captures
-        and gets out of the way. ``web("close")`` shuts it all down.
-
-        The client gets its own view regardless: one sibling call per row,
-        titled with the query or the URL, carrying the rendered text and any
-        screenshot.
+    The model sees only what the cell PRINTS — ``print(r.text)`` after any
+    method. ``.markdown`` is the WHOLE page: slice it rather than paginating,
+    and gather several searches (``asyncio.gather(*[web.search(q) for q in
+    qs])``) rather than passing a list. Print ``.unresponsive`` too — engines
+    down looks exactly like a bad query if you don't.
     """
-    if mode not in _MODES:
-        raise WebError(
-            f"unknown web mode {mode!r} — expected one of: {', '.join(_MODES)}"
-        )
-    if mode == "close":
-        if target is not None:
-            raise WebError(
-                "mode='close' takes no target= — it closes the kernel's browser"
-            )
-        return await _close()
-    # Strip before the check: a blank query is a caller bug, and SearXNG
-    # answers one with a plugin's clock reading instead of an error —
-    # verified live, q="  " comes back with an answers=[{"engine":
-    # "plugin: time_zone", "answer": "Sep 6, 2026, 8:24:44 AM"}] and no hits.
-    # A nonsense success hides a mistake; an error names it.
-    target = (target or "").strip()
-    if not target:
-        raise WebError(
-            f"mode={mode!r} requires target="
-            + (" a query to search for" if mode == "search" else " a URL")
-        )
-    # Cross-cutting, so no mode can quietly ignore an argument the caller
-    # cared about.
-    if limit is not None and mode != "search":
-        raise WebError(
-            f"limit= is for mode='search', not {mode!r} — a page is not"
-            " paginated, slice r.markdown"
-        )
-    if user_agent is not None and mode != "fetch":
-        raise WebError(f"user_agent= is for mode='fetch', not {mode!r}")
-    for name, value in (
-        ("wait_until", wait_until),
-        ("timeout", timeout),
-        ("screenshot", screenshot),
-    ):
-        if value is not None and mode != "run":
-            raise WebError(f"{name}= is for mode='run', not {mode!r}")
 
-    if mode == "search":
+    @staticmethod
+    @subtool(tool="web", mode="search")
+    async def search(target: str | None = None, limit: int | None = None) -> WebSearchResult:
+        """Search the web via SearXNG. Returns WebSearchResult (.hits, .urls,
+        .answers, .infoboxes, .suggestions, .corrections, .unresponsive,
+        .total, .truncated).
+
+        Args:
+            target: the query. Required (a blank query is a caller bug).
+            limit: hits to keep (default 10).
+
+        Raises:
+            WebError: missing/blank target, negative limit, or SearXNG
+                unreachable / non-200 / not JSON.
+        """
+        target = (target or "").strip()
+        if not target:
+            raise WebError("web.search requires target= a query to search for")
         return await _search(target, _cap(limit))
-    if mode == "fetch":
+
+    @staticmethod
+    @subtool(tool="web", mode="fetch")
+    async def fetch(target: str | None = None, user_agent: str | None = None) -> PageResult:
+        """Fetch a page with httpx (no browser). Returns PageResult (.markdown,
+        .html, .title, .url, .status, .content_type, .extracted, .chars, .text).
+
+        Args:
+            target: the URL, scheme included ("example.com" alone is an error,
+                not a guess). Required.
+            user_agent: default "CrowAgent/1.0". Some sites block obvious bots;
+                for those, web.run is the answer.
+
+        Raises:
+            WebError: missing/blank target, DNS/TLS/timeout/missing-scheme,
+                HTTP >= 400, a non-text content type, or a body over 10MB.
+        """
+        target = (target or "").strip()
+        if not target:
+            raise WebError("web.fetch requires target= a URL")
         return await _fetch(target, user_agent or _USER_AGENT)
-    wait = wait_until or "load"
-    if wait not in _WAIT_UNTIL:
-        raise WebError(
-            f"unknown wait_until {wait!r} — expected one of:"
-            f" {', '.join(_WAIT_UNTIL)}"
+
+    @staticmethod
+    @subtool(tool="web", mode="run")
+    async def run(
+        target: str | None = None,
+        wait_until: str | None = None,
+        timeout: float | None = None,
+        screenshot: bool | None = None,
+    ) -> PageResult:
+        """Render a page in chromium. Returns PageResult (as fetch, plus
+        .rendered, .screenshot a VisionResult, and .page the live Page).
+
+        Args:
+            target: the URL, scheme included. Required.
+            wait_until: when the page counts as done — "load" (default),
+                "domcontentloaded", "networkidle", "commit".
+            timeout: seconds to allow the navigation (default 30).
+            screenshot: default True — a PNG of the viewport into the
+                ImageStore, riding the row as an image block. Pass False in a
+                loop over URLs.
+
+        Raises:
+            WebError: missing/blank target, unknown wait_until, non-positive
+                timeout, a browser that cannot start, a page that will not
+                load, or a screenshot with no ImageStore.
+        """
+        target = (target or "").strip()
+        if not target:
+            raise WebError("web.run requires target= a URL")
+        wait = wait_until or "load"
+        if wait not in _WAIT_UNTIL:
+            raise WebError(
+                f"unknown wait_until {wait!r} — expected one of:"
+                f" {', '.join(_WAIT_UNTIL)}"
+            )
+        return await _run(
+            target, wait, _seconds(timeout), True if screenshot is None else screenshot
         )
-    return await _run(
-        target, wait, _seconds(timeout), True if screenshot is None else screenshot
-    )
+
+    @staticmethod
+    @subtool(tool="web", mode="close")
+    async def close() -> BrowserClosed:
+        """Shut down the kernel's browser and context. Returns BrowserClosed
+        (.was_running)."""
+        return await _close()
+
+
+web = Web

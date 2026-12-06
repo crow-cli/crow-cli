@@ -352,7 +352,7 @@ class WebSearchResult(ToolResult):
 
     ONE query per call: the MCP tool took a list and looped over it
     SEQUENTIALLY, because it had to return one string. Here the model writes
-    ``await asyncio.gather(*[web("search", q) for q in queries])`` and gets
+    ``await asyncio.gather(*[web.search(q) for q in queries])`` and gets
     real parallelism plus one of these per query.
 
     ``answers``, ``infoboxes``, ``suggestions``, ``corrections`` and
@@ -492,7 +492,7 @@ class PageResult(ToolResult):
 
 @dataclass
 class BrowserClosed(ToolResult):
-    """web(mode="close") — the kernel's browser, shut down.
+    """web.close() — the kernel's browser, shut down.
 
     ``was_running`` because closing twice is not an error and the two states
     are worth telling apart: False means the browser was never started, or
@@ -649,8 +649,7 @@ class RlmResult(ToolResult):
 
     ``session_id`` is a handle, not a label — and it is the fork's WIRE id,
     which for a fork is its ``agent_id`` (``{session}-{agent}-{fork}``; a
-    trunk's wire id is its bare session id). ``memory("list",
-    session_id=...)`` resolves a bare session id OR a wire agent id, so the
+    trunk's wire id is its bare session id). ``memory.list(session_id=...)`` resolves a bare session id OR a wire agent id, so the
     delegate's transcript is readable under that id — which is how an
     ``rlm(wait=False)`` delegation gets collected: this same object comes
     back with ``waited`` False and an empty ``answer``, and the transcript is
@@ -693,7 +692,7 @@ class RlmResult(ToolResult):
             return (
                 f"delegate {self.session_id} is working (depth {self.depth}) —"
                 " no answer yet. Its transcript is the mailbox:"
-                f' memory("list", session_id="{self.session_id}").'
+                f' memory.list(session_id="{self.session_id}").'
             )
         head = f"delegate {self.session_id} — depth {self.depth}"
         if self.stop_reason and self.stop_reason != "end_turn":
@@ -731,7 +730,7 @@ class TaskResult(ToolResult):
     task finishes and wakes it.
 
     ``session_id`` is the subagent's WIRE id and the key its transcript is
-    stored under, so ``memory("list", session_id=...)`` reads the work rather
+    stored under, so ``memory.list(session_id=...)`` reads the work rather
     than the summary of it. Empty until the child session exists.
 
     ``status`` is the row's: running, completed, failed or cancelled.
@@ -781,8 +780,8 @@ class TaskResult(ToolResult):
                 # it says something more specific about THIS state.
                 return f"{head} — {self.result}"
             look = (
-                f'read the transcript with memory("list",'
-                f' session_id="{self.session_id}")'
+                f'read the transcript with memory.list('
+                f'session_id="{self.session_id}")'
             )
             if self.waited:
                 # A wait that ran out is NOT a failure and must not read like
