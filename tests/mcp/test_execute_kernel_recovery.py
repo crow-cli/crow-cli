@@ -23,9 +23,9 @@ import time
 
 import pytest
 
-from crow_cli.mcp2.execute import kernel as kernel_mod
-from crow_cli.mcp2.execute import main as execute_main
-from crow_cli.mcp2.execute.kernel import (
+from crow_cli.mcp.execute import kernel as kernel_mod
+from crow_cli.mcp.execute import main as execute_main
+from crow_cli.mcp.execute.kernel import (
     ABANDON_S,
     OCCUPIED,
     CrowKernel,
@@ -233,7 +233,7 @@ async def test_reset_works_while_a_cell_is_still_running():
 
     from fastmcp import Client
 
-    from crow_cli.mcp2.server import mcp
+    from crow_cli.mcp.server.app import mcp
 
     async with Client(mcp) as client:
 
@@ -441,7 +441,7 @@ async def test_a_cancel_over_the_wire_leaves_the_kernel_usable():
     """
     from fastmcp import Client
 
-    from crow_cli.mcp2.server import mcp
+    from crow_cli.mcp.server.app import mcp
 
     sid = "cancel-over-the-wire"
     async with Client(mcp) as client:
@@ -494,7 +494,7 @@ async def test_a_meta_reset_replaces_the_kernel_and_keeps_the_client():
     """
     from fastmcp import Client
 
-    from crow_cli.mcp2.server import mcp
+    from crow_cli.mcp.server.app import mcp
 
     sid = "meta-reset"
     async with Client(mcp) as client:
@@ -533,7 +533,7 @@ async def test_the_models_schema_carries_no_reset_signal():
     """
     from fastmcp import Client
 
-    from crow_cli.mcp2.server import mcp
+    from crow_cli.mcp.server.app import mcp
 
     async with Client(mcp) as client:
         [tool] = [t for t in await client.list_tools() if t.name == "execute"]

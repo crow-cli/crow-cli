@@ -593,12 +593,7 @@ def crow_mcp_server():
 
 
 async def wait_port(port: int, timeout: float = 30.0) -> None:
-    """Block until something accepts a connection on ``port``.
-
-    A twin of the one in ``test_mcp2_runner.py``. Neither file is the natural
-    home for the other's helper, and a shared conftest entry for two callers
-    would be harder to read than the duplication.
-    """
+    """Block until something accepts a connection on ``port``."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     while loop.time() < deadline:

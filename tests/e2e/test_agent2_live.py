@@ -13,8 +13,8 @@ same contract survives the three things a gate cannot stand in for:
   ``~/.agents/crow/config.yaml``, with only ``db_uri`` pointed at a throwaway.
 
 The first two tests send no MCP servers, so those sessions run toolless — the
-point there is the lifecycle. The third hands the session a real crow-mcp2
-(``python -m crow_cli.mcp2.main``: this tree, this interpreter) and asks a live
+point there is the lifecycle. The third hands the session a real crow-mcp
+(``python -m crow_cli.mcp.server.main``: this tree, this interpreter) and asks a live
 model to run a cell, which is the only place the execute-as-terminal contract
 meets a real kernel, a real provider's tool-call arguments and a real MCP
 progress stream all at once.
@@ -141,17 +141,17 @@ def idles(wire: list) -> list[dict]:
     ]
 
 
-def crow_mcp2() -> v2.schema.StdioMcpServer:
-    """This tree's crow-mcp2, on this interpreter.
+def crow_mcp() -> v2.schema.StdioMcpServer:
+    """This tree's crow-mcp, on this interpreter.
 
     ``-m`` rather than the console script: ``sys.executable`` here is the
     project venv's python, so the server is THIS tree's code with no PATH
     lookup and no dependence on an installed entry point.
     """
     return v2.schema.StdioMcpServer(
-        name="crow-mcp2",
+        name="crow-mcp",
         command=sys.executable,
-        args=["-m", "crow_cli.mcp2.main"],
+        args=["-m", "crow_cli.mcp.server.main"],
         env=[],
     )
 
@@ -246,18 +246,29 @@ async def test_a_live_turn_over_real_stdio(tmp_path):
         )
         await wait_for_idle(wire, stderr, 2)
 
-        # The acknowledgement went out before any update about the turn.
+        # The acknowledgement crossed the wire BEFORE the agent started
+        # streaming the reply. The ``user_message`` echo is deliberately not
+        # part of this ordering: rc2's connection splits request handling into
+        # a handler task and a separate response-sending task, and the driver
+        # wakes and echoes before the response task is scheduled — the spec
+        # lets that update arrive on either side of the response, which is why
+        # the messageId correlation below (echoed == response.message_id) is
+        # what makes either order safe for a client. Same contract as the gate
+        # (test_the_v2_prompt_lifecycle_lands_on_the_wire_in_order).
         tail = wire[marked:]
         result_at = next(
             i
             for i, e in enumerate(tail)
             if e.direction is StreamDirection.INCOMING and "result" in e.message
         )
-        update_at = next(
-            i for i, e in enumerate(tail) if e.message.get("method") == "session/update"
+        first_chunk_at = next(
+            i
+            for i, e in enumerate(tail)
+            if e.message.get("method") == "session/update"
+            and e.message["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
         )
         assert tail[result_at].message["result"] == {"messageId": response.message_id}
-        assert result_at < update_at, (result_at, update_at)
+        assert result_at < first_chunk_at, (result_at, first_chunk_at)
 
         sequence = kinds(wire)
         # available_commands, the fresh session's bare idle, then the turn.
@@ -383,7 +394,7 @@ async def test_a_live_execute_call_becomes_a_terminal_on_the_wire(tmp_path):
             info=v2.schema.Implementation(name="live-e2e", version="2.0.0"),
         )
         new = await conn.new_session(
-            cwd=str(tmp_path), mcp_servers=[crow_mcp2()]
+            cwd=str(tmp_path), mcp_servers=[crow_mcp()]
         )
         await wait_for_idle(wire, stderr, 1)
 

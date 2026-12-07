@@ -539,7 +539,8 @@ def test_the_goal_names_resolve_through_the_v2_facade():
     """Read the table rather than restating it: the claim is that every name
     this flavour declares resolves to a callable in the module the table
     names. The real-kernel half — PRELUDE_V2 binding them into a live
-    namespace — is tests/mcp/test_mcp2_server.py, which reads the same table.
+    namespace — is tests/mcp/test_execute_prelude.py, which reads the same
+    table.
     """
     import crow_cli.tools as T
 
