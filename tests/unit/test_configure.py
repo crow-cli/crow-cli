@@ -176,7 +176,7 @@ def _assert_defaults_in_ascii_locale(tmp_path, code):
     assert prompt == SYSTEM_PROMPT
 
 
-def test_first_run_writes_and_reads_defaults_in_ascii_locale(tmp_path):
+def test_first_run_writes_defaults_in_ascii_locale(tmp_path):
     code = "from pathlib import Path; from crow_cli.config import Config; import sys; Config.load(Path(sys.argv[1]))"
     _assert_defaults_in_ascii_locale(tmp_path, code)
 
