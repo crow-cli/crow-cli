@@ -24,7 +24,7 @@ async def main():
 
         async def run(mode, requests):
             args = [binary, mode]
-            if mode == 'acp':
+            if mode in ('acp', 'acp2'):
                 args += ['--config-dir', str(config)]
             proc = await asyncio.create_subprocess_exec(*args, cwd=directory, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
             async def send(message):
@@ -59,15 +59,18 @@ async def main():
             payload = json.loads(result['structuredContent']['result'])
             assert payload['exit_code'] == 0 and payload['output'].strip() == '4\nTrue', payload
 
-        async def acp(send):
-            await send(request(1, 'initialize', {'protocolVersion': 1, 'clientCapabilities': {}, 'clientInfo': {'name': 'smoke', 'version': '1'}}))
+        async def acp(send, version):
+            info = {'name': 'smoke', 'version': '1'}
+            params = {'protocolVersion': version, 'info': info} if version == 2 else {'protocolVersion': 1, 'clientCapabilities': {}, 'clientInfo': info}
+            await send(request(1, 'initialize', params))
             result = await send(request(2, 'session/new', {'cwd': directory, 'mcpServers': []}))
             assert result['sessionId'], result
 
         await run('mcp', mcp)
         subprocess.run([sys.executable, '-m', 'ipykernel', 'install', '--user'], env=env, check=True)
         await run('mcp', mcp)
-        await run('acp', acp)
+        await run('acp', lambda send: acp(send, 1))
+        await run('acp2', lambda send: acp(send, 2))
 
 
 asyncio.run(main())
