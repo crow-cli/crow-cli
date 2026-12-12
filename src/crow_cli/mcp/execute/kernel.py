@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import queue
 import re
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -192,7 +193,9 @@ class CrowKernel:
 
         # Point the kernel at crow-cli's own interpreter so the REPL has
         # crow's deps (sqlalchemy/httpx/rich/yaml) and can read crow.db.
-        if python_path:
+        if python_path and getattr(sys, "frozen", False) and python_path == sys.executable:
+            self.km.kernel_spec.argv = [python_path, "-m", "ipykernel_launcher", "-f", "{connection_file}"]
+        elif python_path:
             self.km.kernel_spec.argv[0] = python_path
 
         if cwd:

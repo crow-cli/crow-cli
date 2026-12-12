@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 
@@ -18,7 +19,8 @@ async def main():
             'models': {'test': {'provider': 'test', 'model': 'test'}},
             'mcpServers': {'crow-mcp': {'command': binary, 'args': ['mcp']}},
         }))
-        env = dict(os.environ, HOME=directory, USERPROFILE=directory)
+        env = dict(os.environ, HOME=directory, USERPROFILE=directory, JUPYTER_DATA_DIR=str(root / 'jupyter'))
+        env.pop('JUPYTER_PATH', None)
 
         async def run(mode, requests):
             args = [binary, mode]
@@ -56,12 +58,17 @@ async def main():
             result = await send(request(3, 'tools/call', {'name': 'execute', 'arguments': {'code': 'print(2 + 2); print(callable(fs))', 'timeout': 30}}))
             payload = json.loads(result['structuredContent']['result'])
             assert payload['exit_code'] == 0 and payload['output'].strip() == '4\nTrue', payload
+            result = await send(request(4, 'tools/call', {'name': 'execute', 'arguments': {'code': 'import sys; print(sys.executable)', 'reset': True, 'python_path': sys.executable, 'timeout': 30}}))
+            payload = json.loads(result['structuredContent']['result'])
+            assert payload['exit_code'] == 0 and Path(payload['output'].strip()).resolve() == Path(sys.executable).resolve(), payload
 
         async def acp(send):
             await send(request(1, 'initialize', {'protocolVersion': 1, 'clientCapabilities': {}, 'clientInfo': {'name': 'smoke', 'version': '1'}}))
             result = await send(request(2, 'session/new', {'cwd': directory, 'mcpServers': []}))
             assert result['sessionId'], result
 
+        await run('mcp', mcp)
+        subprocess.run([sys.executable, '-m', 'ipykernel', 'install', '--user'], env=env, check=True)
         await run('mcp', mcp)
         await run('acp', acp)
 
