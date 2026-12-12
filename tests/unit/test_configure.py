@@ -170,6 +170,7 @@ def _assert_defaults_in_ascii_locale(tmp_path, code):
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     assert result.returncode == 0, result.stderr
     prompt = (tmp_path / "config" / "prompts" / "system_prompt.jinja2").read_text(encoding="utf-8")
