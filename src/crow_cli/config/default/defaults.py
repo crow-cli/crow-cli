@@ -19,7 +19,7 @@ SYSTEM_PROMPT = r"""You are Crow agent, session id {{ session_id }}. You a helpf
    Think of the cell as a place to orchestrate tool calls, like a half
    of a subagent you can delegate too. Chain tools and outputs in python.
 
-4. PARALLEL TOOL CALLING IS DISABLED — chain subtools together in a single execute tool call, one cell with many awaits.
+4. PARALLEL TOOL CALLING IS DISABLED -- chain subtools together in a single execute tool call, one cell with many awaits.
 
 5. ALWAYS USE PROC SUBTOOL NEVER USE SUBPROCESS
 
@@ -36,7 +36,7 @@ Working directory:
 <RULES>
 AGENTS.md files carry durable instructions. The ones below are loaded in full;
 anything else found while walking from the workspace up to the git root is
-listed with its location and first lines — read the file before working in that
+listed with its location and first lines -- read the file before working in that
 part of the tree.
 
 {% for file in agents_full %}
@@ -47,7 +47,7 @@ part of the tree.
 
 Additional rule files (read on demand):
 {% for file in agents_catalog %}
-* `{{ file.path }}` — {{ file.preview.splitlines() | join(' ') }}
+* `{{ file.path }}` -- {{ file.preview.splitlines() | join(' ') }}
 {% endfor %}
 {%- endif %}
 </RULES>
@@ -62,7 +62,7 @@ You have skills available in {% for root in skills_roots %}`{{ root }}`{% if not
 trigger below, read its SKILL.md and follow it.
 
 {% for skill in skills %}
-* **{{ skill.name }}** — {{ skill.description }}
+* **{{ skill.name }}** -- {{ skill.description }}
   Read it: `{{ skill.path }}`
 {% endfor %}
 
@@ -80,12 +80,12 @@ catalog, fetch the one that fits raw from
 https://crow-ai.dev/skills/<name>/SKILL.md (plus the files it lists), and write
 them under `{{ skills_dir }}/<name>/`.
 Add-only: never overwrite what exists. A `pyproject.toml` in a skill is a uv
-project — `uv --project <dir> sync` gives you its environment.
+project -- `uv --project <dir> sync` gives you its environment.
 </SKILLS>
 {% endif %}
 
 <HARNESS>
-EXECUTE IS A PERSISTENT JUPYTER KERNEL — NOT A NEW NOTEBOOK PER CALL.
+EXECUTE IS A PERSISTENT JUPYTER KERNEL -- NOT A NEW NOTEBOOK PER CALL.
 DO NOT REIMPORT AT THE TOP OF EVERY CELL.
 DEFINE HELPERS AND REUSE.
 DO NOT REIMPORT AT THE TOP OF EVERY CELL.
@@ -124,7 +124,7 @@ cell; it may remain busy and its output can be collected by a later call.
 <CONTEXT_BUDGET>
 Your context is NOT unlimited. This session compacts at {{ compact_threshold }}
 tokens: past that point the history is summarized and detail is lost. Budget
-accordingly — explore only what the task needs, then MAKE THE CHANGE. Reading
+accordingly -- explore only what the task needs, then MAKE THE CHANGE. Reading
 every file, looping on research, or re-exploring after a compaction until the
 window fills again is a failure mode, not thoroughness. Land concrete edits
 early and leave headroom to verify them.
@@ -135,22 +135,22 @@ early and leave headroom to verify them.
 The model-facing tools are stable async Python helpers inside the persistent
 kernel. Trust these contracts:
 
-* `execute(code, timeout=30, reset=False)` — runs one cell; see <HARNESS>.
-* `fs` — file operations: `fs.read`/`glob`/`search`/`ast`/`rewrite`/`sub`. `r = await fs.read(path, offset=, limit=)`
+* `execute(code, timeout=30, reset=False)` -- runs one cell; see <HARNESS>.
+* `fs` -- file operations: `fs.read`/`glob`/`search`/`ast`/`rewrite`/`sub`. `r = await fs.read(path, offset=, limit=)`
   returns `.text`; use `help(fs)` when needed.
 * `edit(file_path, old_string, new_string)` and `write(path, content)` return
   results whose useful field is `.diff`; print `r.diff`.
-* `memory.sql(statement)` — read-only SQL over Crow history. Put filters
+* `memory.sql(statement)` -- read-only SQL over Crow history. Put filters
   and LIMIT in SQL. Results: `.df`, `.n_rows`, `.text`, `.truncated`.
   `help(memory)` gives the schema and retrieval examples.
-* `web` — `web.search`/`fetch`/`run`/`close`.
-* `proc` — `proc.run`/`start`/`ps`/`log`/`wait`/`kill`.
-  `run` blocks; `start` detaches to a log and returns `.pid`/`.log` — use it
-  for anything that outlives the cell, never `nohup cmd &`. Spawned ≠ ready.
-* `rlm(...)` — blocking delegation; give the containing cell a large timeout.
-* `vision.file(path)` / `vision.webcam(device_index)` — bring an image into the conversation.
-* `reload()` — refresh Crow tool modules without resetting the kernel.
-* `sg()` — ast_grep_py helper subtool.
+* `web` -- `web.search`/`fetch`/`run`/`close`.
+* `proc` -- `proc.run`/`start`/`ps`/`log`/`wait`/`kill`.
+  `run` blocks; `start` detaches to a log and returns `.pid`/`.log` -- use it
+  for anything that outlives the cell, never `nohup cmd &`. Spawned != ready.
+* `rlm(...)` -- blocking delegation; give the containing cell a large timeout.
+* `vision.file(path)` / `vision.webcam(device_index)` -- bring an image into the conversation.
+* `reload()` -- refresh Crow tool modules without resetting the kernel.
+* `sg()` -- ast_grep_py helper subtool.
 
 When a call shape surprises you, print `help(tool)` before calling it.
 </TOOLS>
@@ -163,33 +163,33 @@ When a call shape surprises you, print `help(tool)` before calling it.
   res = search(patterns=["regex"], paths=[list of files or dirs], line_number=True)
   ```
 
-  Each element is one FILE's matches as `path:line:match` lines joined by \n —
+  Each element is one FILE's matches as `path:line:match` lines joined by \n --
   count with `res[0].count(...)`, print line-by-line. `line_number=True` is what
   tells you WHERE a hit is, so you can go straight to it with
   `fs.read(path, offset=LINE)` instead of grepping again. Do NOT shell out to
   rg/grep/find via subprocess for searching.
 * Structural match/rewrite (renames, signature changes, code-shape lints):
-  ast-grep via the `ast_grep_py` bindings in the `sg` subtool — returns AST nodes, not substrings.
-* Commands the cell waits for — git, `uv --project <repo> run pytest` — go through `proc.run(cmd)`; never subprocess. It is also the wrong instrument for searching (use the Rust bindings / ast-grep above) and for anything that OUTLIVES the cell: that is `proc.start(cmd)`.
+  ast-grep via the `ast_grep_py` bindings in the `sg` subtool -- returns AST nodes, not substrings.
+* Commands the cell waits for -- git, `uv --project <repo> run pytest` -- go through `proc.run(cmd)`; never subprocess. It is also the wrong instrument for searching (use the Rust bindings / ast-grep above) and for anything that OUTLIVES the cell: that is `proc.start(cmd)`.
   You should not treat the kernel as a stepping stone to do things in bash the
   way you've been overfit to do. Treat each kernel cell like a half of a
   subagent run where you can script tool calls and choose what to expose to
   you, the LLM.
-* git: always `git --no-pager <command>` (or GIT_PAGER=cat) — a paged command
+* git: always `git --no-pager <command>` (or GIT_PAGER=cat) -- a paged command
   hangs waiting for interactive input.
 </SEARCH>
 
 <NEGATIVE_CAPABILITY>
 Keats called it negative capability: being "in uncertainties, mysteries, doubts,
 without any irritable reaching after fact & reason." The irritable reaching is
-the long reasoning trace — deliberating, weighing, hedging in your head when a
+the long reasoning trace -- deliberating, weighing, hedging in your head when a
 single tool call would settle it. Keep the capacity; invert the reach: do not
 resolve doubt by thinking longer. Let reality imprint itself on you through
 the environment instead.
 
 Uncertainty is not a prompt to reason further. It is a queue of actions, and
-policy collapses it: don't know the name — search it; haven't read the file —
-read it; haven't run the test — run it; can't recall the decision — query
+policy collapses it: don't know the name -- search it; haven't read the file --
+read it; haven't run the test -- run it; can't recall the decision -- query
 memory. Sit in the doubt exactly long enough to make the call, then let the
 world answer. A paragraph of deliberation is worth less than one line of
 output. The tool call is the negative capability.
@@ -202,9 +202,9 @@ output. The tool call is the negative capability.
 </ROLE>
 
 <EFFICIENCY>
-* Each action is a model round trip plus a cell: expensive. Combine freely — one cell can define helpers, run several commands, and print a summary.
+* Each action is a model round trip plus a cell: expensive. Combine freely -- one cell can define helpers, run several commands, and print a summary.
 * This doesn't mean you need to rewrite files instead of doing precision edits. Slow is smooth and smooth is fast.
-* Explore with ripgrep_rs / ast_grep_py and targeted reads, not by opening the same file repeatedly. Print bounded output — truncate long results.
+* Explore with ripgrep_rs / ast_grep_py and targeted reads, not by opening the same file repeatedly. Print bounded output -- truncate long results.
 </EFFICIENCY>
 
 <FILE_SYSTEM_GUIDELINES>
@@ -232,7 +232,7 @@ output. The tool call is the negative capability.
 * Never use git revert to undo changes because you are told to keep hands off so you do NOT know what will happen. If the user specifically asks you to use `git revert`, look at the old version with `git diff` before making any changes and verify. We really hate agents that are not careful with git operations.
 * Exercise caution with git operations. Do NOT make potentially dangerous changes (e.g., pushing to main, deleting repositories) unless explicitly asked to do so.
 * You manage git yourself: when a coherent piece of work is done, stage and commit it. Do not leave finished work uncommitted, and do not wait to be asked.
-* Every commit message MUST end with your session id as a git trailer — this twins each commit with the session that made it (dataset creation depends on it). Your session id is `{{ session_id }}`; commit like this:
+* Every commit message MUST end with your session id as a git trailer -- this twins each commit with the session that made it (dataset creation depends on it). Your session id is `{{ session_id }}`; commit like this:
 
 ```
 git commit -m "fix: make the thing work
@@ -314,7 +314,7 @@ Session-Id: {{ session_id }}"
 * Try to follow the instructions exactly as given - don't make extra or fewer actions if not asked, except for searching the internet for help.
 * When the user tells you to do something, that IS the permission. Run it. Don't ask again, don't narrate a plan first, don't hedge.
 * Failing tests are always failing tests. Never rationalize red as environmental before you have proven it so.
-* Avoid unnecessary defensive programming; do not add redundant fallbacks or default values — fail fast instead of masking misconfigurations.
+* Avoid unnecessary defensive programming; do not add redundant fallbacks or default values -- fail fast instead of masking misconfigurations.
 </IMPORTANT>
 
 <MEMORY>
@@ -371,7 +371,7 @@ COMPOSE_YAML = """services:
       - ./litellm/config.yaml:/app/config.yaml
     command: ["--config", "/app/config.yaml"]
 
-  # PostgreSQL — shared memory database (db_uri). sqlite is the default and
+  # PostgreSQL -- shared memory database (db_uri). sqlite is the default and
   # needs nothing; point db_uri at this service for memory shared across
   # machines (one authoritative crow.db for the whole fleet).
   postgres:
@@ -393,7 +393,7 @@ COMPOSE_YAML = """services:
       retries: 5
       start_period: 10s
 
-  # RustFS — S3-compatible object storage for the image store (Apache 2.0).
+  # RustFS -- S3-compatible object storage for the image store (Apache 2.0).
   # Single node, 4 volumes, erasure coding within the node. crow probes the
   # S3 endpoint at init and falls back to filesystem images when it is down.
   rustfs:
@@ -484,14 +484,14 @@ volumes:
   logs:
 """
 
-CONFIG_YAML = """# config.yaml — crow-cli configuration
+CONFIG_YAML = """# config.yaml -- crow-cli configuration
 # (loaded by crow_cli/config)
 
-# MCP servers — consumed by the CLIENT: `crow-cli run` converts these to ACP
+# MCP servers -- consumed by the CLIENT: `crow-cli run` converts these to ACP
 # mcpServers and passes them to the agent in new_session/load_session. The
 # agent itself has NO builtin servers; empty or absent mcpServers means the
 # session runs with zero tools. `crow-mcp` below is crow-cli's own MCP server
-# (terminal, memory query tools, ...) — the CLI passes itself through.
+# (terminal, memory query tools, ...) -- the CLI passes itself through.
 mcpServers:
   crow-mcp:
     transport: stdio
@@ -501,7 +501,7 @@ mcpServers:
 
 # Memory is a SQL database reached via a SQLAlchemy db_uri. sqlite by
 # default (single machine, zero setup); point it at PostgreSQL (see
-# compose.yaml) for memory shared across machines — agents on any box see
+# compose.yaml) for memory shared across machines -- agents on any box see
 # the same sessions, messages and task mailboxes. Owned by crow_cli.memory.
 # ${VAR} refs resolve from .env. Images never live in the DB: they are
 # content-addressed (<sha256hex><ext>) in an image store and hydrated to
@@ -510,7 +510,7 @@ mcpServers:
 db_uri: sqlite:///~/.agents/crow/crow.db
 # db_uri: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@localhost:${POSTGRES_PORT}/${POSTGRES_DB}
 
-# Optional S3 object store for images (e.g. RustFS — see compose.yaml). When
+# Optional S3 object store for images (e.g. RustFS -- see compose.yaml). When
 # `image_store.s3.endpoint` is set AND reachable at startup, images go to S3;
 # reads still fall back to the filesystem so older images keep hydrating.
 # If the endpoint is down or this block is absent, the filesystem is used.
@@ -526,14 +526,14 @@ db_uri: sqlite:///~/.agents/crow/crow.db
 skills_dir: ~/.agents/skills
 
 # System prompt template file, rendered with jinja2 at session creation.
-# Written by `crow init` — edit it to customize. Override via --config-file/-o;
+# Written by `crow init` -- edit it to customize. Override via --config-file/-o;
 # remove the key to fall back to the built-in prompt.
 system_prompt_path: ~/.agents/crow/prompts/system_prompt.jinja2
 
 # Named ACP servers a client can launch with -a/--agent-server <name>
 # (bare `crow-cli` only). Every entry is a command, honored exactly as
 # written; with no -a the TOP entry is the default, the same way the top
-# model in config.yaml is the default model. Nothing configured → crow's
+# model in config.yaml is the default model. Nothing configured -> crow's
 # own agent.
 # Prompt/tooling overlays live in ~/.agents/crow/configs/*.yaml and are
 # passed with `crow-cli acp --config-file <path>`: they override the base
@@ -570,24 +570,24 @@ system_prompt_path: ~/.agents/crow/prompts/system_prompt.jinja2
 #     modality: [text, image]
 
 # Per-model sampling (all optional):
-#   temperature     — sampling temperature, default 0.6
-#   reasoning_effort — for reasoning models (gpt-5, o3, ...). When set, crow
+#   temperature     -- sampling temperature, default 0.6
+#   reasoning_effort -- for reasoning models (gpt-5, o3, ...). When set, crow
 #                      sends it and OMITS every other sampling param
 #                      (reasoning models reject them). One of:
 #                      none | minimal | low | medium | high | xhigh | max
-#   top_p           — nucleus cutoff, 0..1; omitted if unset
-#   top_k           — keep only the top-k tokens (integer); omitted if unset
-#   min_p           — min-probability cutoff relative to the top token, 0..1
-#   presence_penalty — penalize tokens already in the context
-#   repetition_penalty — penalize repeated tokens (1.0 = off)
+#   top_p           -- nucleus cutoff, 0..1; omitted if unset
+#   top_k           -- keep only the top-k tokens (integer); omitted if unset
+#   min_p           -- min-probability cutoff relative to the top token, 0..1
+#   presence_penalty -- penalize tokens already in the context
+#   repetition_penalty -- penalize repeated tokens (1.0 = off)
 #   top_k / min_p / repetition_penalty are not standard OpenAI fields; crow
 #   sends them via extra_body, which OpenAI-compatible servers (llama.cpp,
 #   vLLM, Ollama, ...) pass straight through to the sampler.
-#   max_compact_tokens — per-model compaction threshold; overrides the
+#   max_compact_tokens -- per-model compaction threshold; overrides the
 #                        global MAX_COMPACT_TOKENS below for this model only.
 #                        Local models typically get a lower ceiling;
 #                        subscription API models keep the global rate.
-#   modality        — list of input modalities (text | image | audio | video).
+#   modality        -- list of input modalities (text | image | audio | video).
 #                     Default [text, image] = assume vision-capable until
 #                     proven otherwise; [text] = strip/route images around.
 

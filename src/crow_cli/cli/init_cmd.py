@@ -159,13 +159,13 @@ def add_default_agent_server(config_dir: Path) -> bool:
         return False
 
     config_file = config_dir / "config.yaml"
-    config: dict[str, Any] = yaml.safe_load(config_file.read_text(encoding="utf-8")) or {}
+    config: dict[str, Any] = yaml.safe_load(config_file.read_text()) or {}
     servers = config.get("agent_servers") or {}
     if "crow-cli" in servers:
         return False
     servers["crow-cli"] = default_agent_server_entry(config_dir)
     config["agent_servers"] = servers
-    with open(config_file, "w", encoding="utf-8") as f:
+    with open(config_file, "w") as f:
         yaml.dump(
             config,
             f,
@@ -459,7 +459,7 @@ def run_init(config_dir: Path, yes: bool = False, source: bool = True):
     dest_prompts.mkdir(parents=True, exist_ok=True)
     prompt_file = dest_prompts / "system_prompt.jinja2"
     if not prompt_file.exists():
-        prompt_file.write_text(SYSTEM_PROMPT, encoding="utf-8")
+        prompt_file.write_text(SYSTEM_PROMPT)
         console.print(f"[green]✓[/green] Wrote prompt template to {prompt_file}")
     else:
         console.print(f"[yellow]⊘[/yellow] Prompt template already exists, skipping")
@@ -492,7 +492,7 @@ def run_init(config_dir: Path, yes: bool = False, source: bool = True):
             }
         }
 
-    with open(config_file, "w", encoding="utf-8") as f:
+    with open(config_file, "w") as f:
         yaml.dump(
             config_data,
             f,
@@ -504,7 +504,7 @@ def run_init(config_dir: Path, yes: bool = False, source: bool = True):
 
     # .env — secrets live here, not in config.yaml; keep them owner-only
     env_lines = [f"{k}={v}" for k, v in env_vars.items()]
-    with open(env_file, "w", encoding="utf-8") as f:
+    with open(env_file, "w") as f:
         f.write("\n".join(env_lines) + "\n")
     os.chmod(env_file, 0o600)
     console.print(f"[green]✓[/green] Written {env_file}")
@@ -516,7 +516,7 @@ def run_init(config_dir: Path, yes: bool = False, source: bool = True):
         searxng_dir = config_dir / "searxng"
         searxng_dir.mkdir(exist_ok=True)
 
-        with open(searxng_dir / "settings.yml", "w", encoding="utf-8") as f:
+        with open(searxng_dir / "settings.yml", "w") as f:
             f.write(SEARXNG_SETTINGS_YML)
         console.print(f"[green]✓[/green] Wrote SearXNG settings.yml")
 
@@ -543,7 +543,7 @@ def run_init(config_dir: Path, yes: bool = False, source: bool = True):
         # rustfs declares its own network; carry it only when rustfs is in
         if setup_rustfs and compose_template.get("networks"):
             compose_data["networks"] = compose_template["networks"]
-        with open(compose_file, "w", encoding="utf-8") as f:
+        with open(compose_file, "w") as f:
             yaml.dump(compose_data, f, default_flow_style=False, sort_keys=False)
         console.print(f"[green]✓[/green] Written {compose_file}")
 

@@ -61,7 +61,7 @@ def _write_defaults_if_missing(config_dir: Path) -> None:
         target = config_dir / rel_path
         if not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
+            target.write_text(content)
 
 
 def resolve_env_vars(value: Any, missing: set[str] | None = None) -> Any:
@@ -453,7 +453,7 @@ class Config:
                 db_uri=f"sqlite:///{DEFAULT_CONFIG_DIR / 'crow.db'}",
             )
 
-        with open(config_file, encoding="utf-8") as f:
+        with open(config_file) as f:
             raw = yaml.safe_load(f) or {}
 
         # Sampling is per-model now (see LLModel) — a leftover global would be
@@ -601,7 +601,7 @@ def apply_config_overrides(config: "Config", config_file: Path | None) -> "Confi
     mechanism). Missing keys leave the loaded config untouched."""
     if not config_file or not config_file.exists():
         return config
-    with open(config_file, encoding="utf-8") as f:
+    with open(config_file) as f:
         overrides = yaml.safe_load(f) or {}
     if "system_prompt_path" in overrides:
         config.system_prompt_path = Path(os.path.expanduser(overrides["system_prompt_path"]))

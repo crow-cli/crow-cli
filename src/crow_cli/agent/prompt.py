@@ -443,7 +443,7 @@ def default_system_prompt(
     """
     cwd = os.path.abspath(cwd)
     template = (
-        config.system_prompt_path.read_text(encoding="utf-8")
+        config.system_prompt_path.read_text()
         if config.system_prompt_path
         else config.system_prompt
     )
