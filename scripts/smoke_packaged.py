@@ -26,7 +26,7 @@ async def main():
             args = [binary, mode]
             if mode == 'acp':
                 args += ['--config-dir', str(config)]
-            proc = await asyncio.create_subprocess_exec(*args, cwd=directory, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=None)
+            proc = await asyncio.create_subprocess_exec(*args, cwd=directory, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
             async def send(message):
                 proc.stdin.write((json.dumps(message) + '\n').encode())
                 await proc.stdin.drain()
