@@ -66,6 +66,7 @@ jobs:
           BIN=dist/crow-cli
           if [ "${{ runner.os }}" == "Windows" ]; then BIN=dist/crow-cli.exe; fi
           "$BIN" --version
+          uv run python scripts/smoke_packaged.py "$BIN"
 
       - name: Create archive
         shell: bash
