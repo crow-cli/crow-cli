@@ -49,6 +49,7 @@ a = Analysis(
         'crow_cli.mcp.server.app',
         'crow_cli.mcp.server.main',
         'crow_cli.mcp.memory.main',
+        'crow_cli.mcp.execute.main',
         'crow_cli.mcp.editor.main',
         'crow_cli.mcp.read.main',
         'crow_cli.mcp.terminal',
