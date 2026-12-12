@@ -58,33 +58,6 @@ async def main():
             result = await send(request(3, 'tools/call', {'name': 'execute', 'arguments': {'code': 'print(2 + 2); print(callable(fs))', 'timeout': 30}}))
             payload = json.loads(result['structuredContent']['result'])
             assert payload['exit_code'] == 0 and payload['output'].strip() == '4\nTrue', payload
-            code = """import sys, subprocess, tempfile, pathlib, multiprocessing
-from concurrent.futures import ProcessPoolExecutor
-import crow_cli.timers as timers
-timers.make_app('redis://127.0.0.1:1/0').finalize()
-def run(*args):
-    return subprocess.run([sys.executable, *args], capture_output=True, text=True)
-r = run('-c', 'import sys; print(sys.argv[1:])', 'a')
-assert r.returncode == 0 and r.stdout.strip() == "['a']", r
-assert run('-m', 'platform').returncode == 0
-with tempfile.TemporaryDirectory() as d:
-    p = pathlib.Path(d) / 'script.py'
-    p.write_text('print(123)')
-    r = run(str(p))
-    assert r.returncode == 0 and r.stdout.strip() == '123', r
-assert run('-c', 'raise SystemExit(3)').returncode == 3
-r = run('--version')
-assert r.returncode == 0 and 'crow' in r.stdout.lower(), r
-for method in ['spawn'] + (['forkserver'] if sys.platform != 'win32' else []):
-    with ProcessPoolExecutor(1, mp_context=multiprocessing.get_context(method)) as pool:
-        assert pool.submit(pow, 2, 10).result(timeout=30) == 1024
-print('interpreter ok')"""
-            result = await send(request(5, 'tools/call', {'name': 'execute', 'arguments': {'code': code, 'timeout': 90}}))
-            payload = json.loads(result['structuredContent']['result'])
-            assert payload['exit_code'] == 0 and 'interpreter ok' in payload['output'], payload
-            result = await send(request(4, 'tools/call', {'name': 'execute', 'arguments': {'code': 'import sys; print(sys.executable)', 'reset': True, 'python_path': sys.executable, 'timeout': 30}}))
-            payload = json.loads(result['structuredContent']['result'])
-            assert payload['exit_code'] == 0 and Path(payload['output'].strip()).resolve() == Path(sys.executable).resolve(), payload
 
         async def acp(send):
             await send(request(1, 'initialize', {'protocolVersion': 1, 'clientCapabilities': {}, 'clientInfo': {'name': 'smoke', 'version': '1'}}))
