@@ -155,3 +155,22 @@ def test_an_unset_env_var_in_redis_url_also_turns_it_off(test_config_dir, monkey
     monkeypatch.setenv("REDIS_PORT", "6390")
     _add_keys(test_config_dir, redis_url="${CROW_REDIS_URL}")
     assert Config.load(test_config_dir).redis_url == ""
+
+
+def test_first_run_writes_and_reads_defaults_in_ascii_locale(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    env = {**os.environ, "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0", "PYTHONUTF8": "0"}
+    result = subprocess.run(
+        [sys.executable, "-c", "from pathlib import Path; from crow_cli.config import Config; import sys; Config.load(Path(sys.argv[1]))", str(tmp_path / "config")],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    prompt = (tmp_path / "config" / "prompts" / "system_prompt.jinja2").read_text(encoding="utf-8")
+    from crow_cli.config.default import SYSTEM_PROMPT
+
+    assert prompt == SYSTEM_PROMPT
