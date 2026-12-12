@@ -1,5 +1,8 @@
 """Config parsing + wiring: memory db location, skills_dir, prompt path."""
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -7,6 +10,7 @@ import yaml
 
 from crow_cli.config import SKILLS_DIR, Config
 from crow_cli.config import config as config_module
+from crow_cli.config.default import SYSTEM_PROMPT
 from crow_cli.agent.memory import MemoryClient
 
 
@@ -155,3 +159,28 @@ def test_an_unset_env_var_in_redis_url_also_turns_it_off(test_config_dir, monkey
     monkeypatch.setenv("REDIS_PORT", "6390")
     _add_keys(test_config_dir, redis_url="${CROW_REDIS_URL}")
     assert Config.load(test_config_dir).redis_url == ""
+
+
+def _assert_defaults_in_ascii_locale(tmp_path, code):
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("LLM_", "YES_INSTALL_", "RUSTFS_", "SEARXNG_", "POSTGRES_"))}
+    # Rich prints Unicode, so this checks file encoding rather than console encoding.
+    env.update(LC_ALL="C", PYTHONCOERCECLOCALE="0", PYTHONUTF8="0", PYTHONIOENCODING="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path / "config")],
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+    )
+    assert result.returncode == 0, result.stderr
+    prompt = (tmp_path / "config" / "prompts" / "system_prompt.jinja2").read_text(encoding="utf-8")
+    assert prompt == SYSTEM_PROMPT
+
+
+def test_first_run_writes_defaults_in_ascii_locale(tmp_path):
+    code = "from pathlib import Path; from crow_cli.config import Config; import sys; Config.load(Path(sys.argv[1]))"
+    _assert_defaults_in_ascii_locale(tmp_path, code)
+
+
+def test_init_writes_defaults_in_ascii_locale(tmp_path):
+    code = "import sys; from pathlib import Path; from crow_cli.cli.init_cmd import run_init; run_init(Path(sys.argv[1]), yes=True, source=False)"
+    _assert_defaults_in_ascii_locale(tmp_path, code)
