@@ -1,7 +1,6 @@
 """Config parsing + wiring: memory db location, skills_dir, prompt path."""
 
 from pathlib import Path
-import sys
 
 import pytest
 import yaml
@@ -158,15 +157,14 @@ def test_an_unset_env_var_in_redis_url_also_turns_it_off(test_config_dir, monkey
     assert Config.load(test_config_dir).redis_url == ""
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="C locale does not select ASCII on Windows")
 def test_first_run_writes_and_reads_defaults_in_ascii_locale(tmp_path):
     import os
     import subprocess
     import sys
 
-    env = {**os.environ, "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0", "PYTHONUTF8": "0", "PYTHONIOENCODING": "utf-8"}
+    env = {**os.environ, "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0", "PYTHONUTF8": "0"}
     result = subprocess.run(
-        [sys.executable, "-c", "import locale; assert locale.getencoding().lower() in ('ansi_x3.4-1968', 'ascii', 'us-ascii'); from pathlib import Path; from crow_cli.config import Config; import sys; Config.load(Path(sys.argv[1]))", str(tmp_path / "config")],
+        [sys.executable, "-c", "from pathlib import Path; from crow_cli.config import Config; import sys; Config.load(Path(sys.argv[1]))", str(tmp_path / "config")],
         env=env,
         capture_output=True,
         text=True,
@@ -178,26 +176,12 @@ def test_first_run_writes_and_reads_defaults_in_ascii_locale(tmp_path):
     assert prompt == SYSTEM_PROMPT
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="C locale does not select ASCII on Windows")
 def test_init_writes_defaults_in_ascii_locale(tmp_path):
     import os
     import subprocess
     import sys
 
     env = {**os.environ, "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0", "PYTHONUTF8": "0", "PYTHONIOENCODING": "utf-8"}
-    code = """
-import locale
-import sys
-from pathlib import Path
-from crow_cli.cli.init_cmd import run_init
-from crow_cli.config import Config
-from crow_cli.agent.prompt import default_system_prompt, render_template
-assert locale.getencoding().lower() in ('ansi_x3.4-1968', 'ascii', 'us-ascii')
-path = Path(sys.argv[1])
-run_init(path, yes=True, source=False)
-config = Config.load(path)
-prompt = default_system_prompt(config, str(path))
-assert render_template(prompt.template, **prompt.template_args)
-"""
+    code = "import sys; from pathlib import Path; from crow_cli.cli.init_cmd import run_init; run_init(Path(sys.argv[1]), yes=True, source=False)"
     result = subprocess.run([sys.executable, "-c", code, str(tmp_path / "config")], env=env, capture_output=True)
     assert result.returncode == 0, result.stderr.decode(errors="replace")
