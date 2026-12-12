@@ -169,7 +169,6 @@ def _assert_defaults_in_ascii_locale(tmp_path, code):
         [sys.executable, "-c", code, str(tmp_path / "config")],
         env=env,
         capture_output=True,
-        text=True,
         encoding="utf-8",
     )
     assert result.returncode == 0, result.stderr
