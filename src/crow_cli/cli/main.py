@@ -1,11 +1,13 @@
 import sys
 
-if getattr(sys, "frozen", False) and sys.argv[1:3] == ["-m", "ipykernel_launcher"]:
-    sys.argv = [sys.argv[0], *sys.argv[3:]]
-    from ipykernel.kernelapp import IPKernelApp
+if getattr(sys, "frozen", False):
+    if sys.argv[1:2] == ["--multiprocessing-fork"]:
+        import multiprocessing
 
-    IPKernelApp.launch_instance()
-    raise SystemExit
+        multiprocessing.freeze_support()
+    from crow_cli import frozen_python
+
+    frozen_python.run(sys.argv)
 
 import asyncio
 import contextlib

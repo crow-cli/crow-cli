@@ -84,7 +84,9 @@ a = Analysis(
         # The _LAZY_V2 subtools, resolved through importlib by
         # crow_cli.tools.reload(v2=True) inside the kernel.
         *collect_submodules('crow_cli.tools'),
+        # Celery loads its fixups and loaders by name at runtime.
         *collect_submodules('celery.fixups'),
+        *collect_submodules('celery.loaders'),
         'typer',
         'rich',
         'acp',
