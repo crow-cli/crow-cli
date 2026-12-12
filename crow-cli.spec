@@ -2,7 +2,7 @@
 
 import sys
 
-from PyInstaller.utils.hooks import copy_metadata
+from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 
 block_cipher = None
 
@@ -11,7 +11,9 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=(
-        copy_metadata('fastmcp')
+        copy_metadata('jupyter_client')
+      + copy_metadata('ipykernel')
+      + copy_metadata('fastmcp')
       + copy_metadata('agent-client-protocol')
       + copy_metadata('typer')
       + copy_metadata('rich')
@@ -50,12 +52,8 @@ a = Analysis(
         'crow_cli.mcp.server.main',
         'crow_cli.mcp.memory.main',
         'crow_cli.mcp.execute.main',
+        'ipykernel_launcher',
         'crow_cli.mcp.editor.main',
-        'crow_cli.mcp.read.main',
-        'crow_cli.mcp.terminal',
-        'crow_cli.mcp.web_fetch',
-        'crow_cli.mcp.web_search',
-        'crow_cli.mcp.write.main',
         # --- ACP v2 -------------------------------------------------------
         # `crow-cli acp2` reaches agent2 through a function-level import, and
         # agent2 reaches its own submodules normally, so modulegraph would
@@ -83,19 +81,10 @@ a = Analysis(
         'crow_cli.wake',
         'crow_cli.timers',
         'acp.experimental.v2',
-        # mcp2's registry maps a tool name to the module whose IMPORT
-        # registers it, and register_tools() does the importing by string —
-        # invisible to static analysis, exactly like the PEP 562 facades.
-        'crow_cli.mcp2',
-        'crow_cli.mcp2.main',
-        'crow_cli.mcp2.server',
-        'crow_cli.mcp2.execute',
-        'crow_cli.mcp2.execute.main',
-        'crow_cli.mcp2.execute.kernel',
         # The _LAZY_V2 subtools, resolved through importlib by
         # crow_cli.tools.reload(v2=True) inside the kernel.
-        'crow_cli.tools.task_tool',
-        'crow_cli.tools.goal_tool',
+        *collect_submodules('crow_cli.tools'),
+        *collect_submodules('celery.fixups'),
         'typer',
         'rich',
         'acp',
@@ -112,7 +101,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['debugpy'],
     win_no_prefer_redirects=False,
     cipher=block_cipher,
     noarchive=False,

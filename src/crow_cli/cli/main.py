@@ -1,9 +1,17 @@
+import sys
+
+if getattr(sys, "frozen", False) and sys.argv[1:3] == ["-m", "ipykernel_launcher"]:
+    sys.argv = [sys.argv[0], *sys.argv[3:]]
+    from ipykernel.kernelapp import IPKernelApp
+
+    IPKernelApp.launch_instance()
+    raise SystemExit
+
 import asyncio
 import contextlib
 import json
 import logging
 import os
-import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 

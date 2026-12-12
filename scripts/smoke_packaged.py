@@ -1,0 +1,69 @@
+"""Exercise MCP execution and ACP session creation in a release binary."""
+import asyncio
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+
+async def main():
+    binary = str(Path(sys.argv[1]).resolve())
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        config = root / 'config'
+        config.mkdir()
+        (config / 'config.yaml').write_text(json.dumps({
+            'providers': {'test': {'api_key': 'test', 'base_url': 'https://example.invalid/v1'}},
+            'models': {'test': {'provider': 'test', 'model': 'test'}},
+            'mcpServers': {'crow-mcp': {'command': binary, 'args': ['mcp']}},
+        }))
+        env = dict(os.environ, HOME=directory, USERPROFILE=directory)
+
+        async def run(mode, requests):
+            args = [binary, mode]
+            if mode == 'acp':
+                args += ['--config-dir', str(config)]
+            proc = await asyncio.create_subprocess_exec(*args, cwd=directory, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=None)
+            async def send(message):
+                proc.stdin.write((json.dumps(message) + '\n').encode())
+                await proc.stdin.drain()
+                if 'id' not in message:
+                    return None
+                while True:
+                    line = await asyncio.wait_for(proc.stdout.readline(), 120)
+                    if not line:
+                        raise RuntimeError(f'{mode} closed its connection')
+                    reply = json.loads(line)
+                    if reply.get('id') == message['id']:
+                        if 'result' not in reply:
+                            raise RuntimeError(reply)
+                        return reply['result']
+            try:
+                await requests(send)
+            finally:
+                proc.terminate()
+                await asyncio.wait_for(proc.wait(), 15)
+
+        def request(id, method, params):
+            return {'jsonrpc': '2.0', 'id': id, 'method': method, 'params': params}
+
+        async def mcp(send):
+            await send(request(1, 'initialize', {'protocolVersion': '2025-03-26', 'capabilities': {}, 'clientInfo': {'name': 'smoke', 'version': '1'}}))
+            await send({'jsonrpc': '2.0', 'method': 'notifications/initialized'})
+            tools = await send(request(2, 'tools/list', {}))
+            assert any(tool['name'] == 'execute' for tool in tools['tools'])
+            result = await send(request(3, 'tools/call', {'name': 'execute', 'arguments': {'code': 'print(2 + 2); print(callable(fs))', 'timeout': 30}}))
+            payload = json.loads(result['structuredContent']['result'])
+            assert payload['exit_code'] == 0 and payload['output'].strip() == '4\nTrue', payload
+
+        async def acp(send):
+            await send(request(1, 'initialize', {'protocolVersion': 1, 'clientCapabilities': {}, 'clientInfo': {'name': 'smoke', 'version': '1'}}))
+            result = await send(request(2, 'session/new', {'cwd': directory, 'mcpServers': []}))
+            assert result['sessionId'], result
+
+        await run('mcp', mcp)
+        await run('acp', acp)
+
+
+asyncio.run(main())
