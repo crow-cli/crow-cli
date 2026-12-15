@@ -83,6 +83,37 @@ _GARBAGE = (ValueError, KeyError)
 ABANDON_S = 10.0
 ABANDON_RETRY_S = 0.5
 
+#: Armed once at kernel start so a SIGINT actually reaches the running cell.
+#: CPython 3.13 removed run_forever's automatic ``signal.set_wakeup_fd`` (only
+#: ``loop.add_signal_handler`` sets it now, and ipykernel uses plain
+#: ``signal.signal``). Without a wakeup fd, a SIGINT delivered to any of the
+#: kernel's ~10 non-main threads sets the C-level tripped flag but never wakes
+#: the main thread's epoll — the Python handler (and ipykernel's
+#: SIGINT→cancel-coroutine bridge) stays dormant until the loop's next
+#: scheduled wake, which for ``await asyncio.sleep(60)`` is a minute away.
+#: Sync cells looked fine only because their KeyboardInterrupt path tolerates
+#: the delay differently; async cells survived every interrupt. A pipe the
+#: main loop watches, registered as the wakeup fd, makes ANY thread's signal
+#: delivery wake the loop immediately. The fds are stashed on ``sys`` so they
+#: outlive this cell and are never GC-closed.
+_SIGINT_WAKEUP_CELL = """\
+def _crow_arm_sigint_wakeup():
+    import asyncio, os, signal, sys
+    r, w = os.pipe()
+    os.set_blocking(r, False)
+    os.set_blocking(w, False)
+    def drain():
+        try:
+            os.read(r, 65536)
+        except BlockingIOError:
+            pass
+    asyncio.get_running_loop().add_reader(r, drain)
+    signal.set_wakeup_fd(w)
+    sys._crow_sigint_wakeup = (r, w)
+_crow_arm_sigint_wakeup()
+del _crow_arm_sigint_wakeup
+"""
+
 #: What the caller is told when it asks a kernel to run a cell while another
 #: cell still holds it. Two threads on one ZMQ socket is what killed the
 #: server (libzmq aborts with "Bad address"); a refusal is the fix.
@@ -208,6 +239,21 @@ class CrowKernel:
         self.client = self.km.client()
         self.client.start_channels()
         self._wait_ready()
+        self._arm_sigint_wakeup()
+
+    def _arm_sigint_wakeup(self) -> None:
+        """Make SIGINT wake the kernel's event loop — see :data:`_SIGINT_WAKEUP_CELL`.
+
+        Best effort: an interpreter that cannot run the arm cell still gets
+        the retry machinery of :meth:`_drain`, just without the guarantee.
+        """
+        try:
+            result = self.execute(_SIGINT_WAKEUP_CELL, timeout=15)
+        except Exception:
+            logger.warning("sigint wakeup arm raised", exc_info=True)
+            return
+        if result.status != "ok":
+            logger.warning("sigint wakeup arm failed: %s", result.text[:200])
 
     def _wait_ready(self) -> None:
         """Block until the kernel is ready to execute.
@@ -513,9 +559,12 @@ class CrowKernel:
     def interrupt(self) -> bool:
         """SIGINT the kernel process. Best effort: never raises, returns success.
 
-        IPython turns it into a ``KeyboardInterrupt`` in the running cell, the
-        cell ends, the shell reply and idle status arrive, ``_drain`` returns
-        and the lock is free — about a second instead of the cell's deadline.
+        IPython turns it into a ``KeyboardInterrupt`` in a sync cell, or — via
+        its ``_cancel_on_sigint`` bridge — a ``CancelledError`` in an async
+        one; the cell ends, the shell reply and idle status arrive, ``_drain``
+        returns and the lock is free — about a second instead of the cell's
+        deadline. Both paths need the loop to WAKE when the signal lands,
+        which is what :meth:`_arm_sigint_wakeup` guarantees at startup.
         Called by :meth:`_drain` on behalf of :meth:`abandon`, which re-sends it
         while the cell does not end; public because a caller that knows a cell
         is running should not have to go through the flag to say so.

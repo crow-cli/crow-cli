@@ -48,6 +48,29 @@ def test_timeout_interrupts_the_cell_and_frees_the_kernel(kernel):
     assert kernel.execute("print('alive')", timeout=15).text.strip() == "alive"
 
 
+def test_timeout_interrupts_an_async_cell_with_one_sigint(kernel, monkeypatch):
+    """The async pain case: ``await asyncio.sleep(...)`` must die to the FIRST
+    SIGINT, not survive it. CPython 3.13 dropped run_forever's wakeup-fd setup,
+    so a signal delivered to a non-main thread never woke the main loop and
+    the cell slept on. With the wakeup armed at kernel start, one signal is
+    enough — retries are disabled here so roulette cannot mask a regression."""
+    monkeypatch.setattr(kernel_mod, "ABANDON_RETRY_S", 30.0)
+    started = time.monotonic()
+    result = kernel.execute(
+        "import asyncio; print('start'); await asyncio.sleep(30); print('NEVER')",
+        timeout=1,
+    )
+    elapsed = time.monotonic() - started
+
+    assert result.status != "busy", "the async cell survived its interrupt"
+    assert result.timed_out is True
+    assert "timed out after 1" in result.text
+    assert "CancelledError" in result.text
+    assert "NEVER" not in [line.strip() for line in result.text.splitlines()]
+    assert elapsed < 8, f"the interrupt took {elapsed:.0f}s"
+    assert kernel.execute("print('alive')", timeout=15).text.strip() == "alive"
+
+
 def test_next_cell_resyncs_after_a_timeout(kernel):
     """After a timeout the next real cell returns ITS OWN output — never the
     stale 'LATE' the interrupted cell would have printed. msg_id filtering
