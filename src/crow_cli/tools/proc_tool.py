@@ -249,6 +249,16 @@ async def _run(
                 await proc.wait()
         except TimeoutError:
             pass
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        # The CELL was interrupted (execute timeout or cancel) while this call
+        # blocked on the child. The child is in its own session, so the Ctrl+C
+        # that killed the cell never reaches it — kill the group here or it
+        # outlives the call that was waiting on it. SIGKILL is fire-and-forget:
+        # awaiting anything on a cancelled path just raises again.
+        _kill_group(proc.pid, signal.SIGKILL)
+        for task in readers:
+            task.cancel()
+        raise
 
     note = ""
     try:

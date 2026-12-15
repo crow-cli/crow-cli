@@ -116,8 +116,10 @@ recreated. Kernels are isolated by session id.
 
 `print()` is the output channel. The last expression is not returned, and an
 unprinted value never reaches you. On an error, stdout from that cell may be
-lost, so print important intermediate results. A timeout does not kill the
-cell; it may remain busy and its output can be collected by a later call.
+lost, so print important intermediate results. A timeout interrupts the cell
+(Ctrl+C) and frees the kernel — its output up to the interrupt is returned with
+timed_out=true. Pass a larger timeout, or None to wait, for a cell you know
+runs long.
 </HARNESS>
 
 {% if compact_threshold %}

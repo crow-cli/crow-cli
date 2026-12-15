@@ -138,6 +138,10 @@ class CellResult:
     status: str = "ok"  # ok | error | busy
     exit_code: Optional[int] = 0
     busy_notice: Optional[str] = None
+    #: True when the deadline passed and the cell was interrupted (Ctrl+C).
+    #: Distinct from ``status="busy"``: the cell is DEAD and the kernel free,
+    #: but the caller still deserves to know its result was cut off.
+    timed_out: bool = False
     #: True when at least one chunk went out live through ``on_output``. A
     #: caller that sent no progressToken gets False and the snapshot instead —
     #: a client that already watched the bytes arrive must not be handed the
@@ -150,8 +154,9 @@ class _Inflight:
     """The cell the kernel is running, and every byte it has written so far.
 
     Held on the kernel rather than on the stack of whichever call started it:
-    a call that times out returns, the cell does not, and the next call has to
-    be able to pick the output up where this one left off.
+    a cancelled call returns while the worker drains the interrupted cell's
+    death throes, and a cell that survives its interrupt stays attachable —
+    ``execute("")`` picks its output up where the last call left off.
     """
 
     msg_id: str
@@ -233,9 +238,11 @@ class CrowKernel:
         ``on_output`` is called from THIS thread with each chunk as it arrives
         — an async caller marshals it onto its own loop. ``timeout`` bounds the
         wait for this cell; ``None`` waits forever, for a long-running process
-        the caller is deliberately blocking on. On timeout the cell is NOT
-        killed (IPython keeps running it) so the result is ``status="busy"``
-        rather than an exception, and the output stays collectable later.
+        the caller is deliberately blocking on. On timeout the cell is
+        INTERRUPTED (SIGINT → KeyboardInterrupt) and its death throes collected
+        into the result, so the kernel is free for the next call — a timed-out
+        cell must not hold the kernel hostage. Only a cell that ignores the
+        interrupt past the grace window stays inflight (``status="busy"``).
         """
         if self.dead:
             raise KernelDead("the kernel's channels are gone")
@@ -292,6 +299,9 @@ class CrowKernel:
         #: has to rescue.
         give_up_at: Optional[float] = None
         next_signal = 0.0
+        #: Latched when the DEADLINE (not abandon) starts the interrupt, so the
+        #: finished result can say the cell was cut off rather than failed.
+        timed_out = False
 
         def take(chunk: bytes) -> None:
             nonlocal streamed
@@ -321,7 +331,7 @@ class CrowKernel:
                         "on it; the kernel stays busy until it does",
                         ABANDON_S,
                     )
-                    return self._snapshot(cell, streamed, timeout), False
+                    return self._snapshot(cell, streamed, timeout, timed_out), False
                 if now >= next_signal:
                     if not self.interrupt():
                         # Nothing to signal with. Waiting out the window would
@@ -330,10 +340,25 @@ class CrowKernel:
                         give_up_at = now
                     next_signal = now + ABANDON_RETRY_S
             elif deadline is not None and now >= deadline:
-                return self._snapshot(cell, streamed, timeout), False
+                # The deadline is a cancel with a reason: interrupt the cell
+                # NOW (the same machinery as abandon) instead of leaving it
+                # holding the kernel — the hanging chad that made every later
+                # call answer busy. Its death throes are collected into THIS
+                # result; only a cell that ignores SIGINT past the grace
+                # window stays inflight.
+                timed_out = True
+                give_up_at = now + ABANDON_S
+                next_signal = 0.0
+                logger.info("cell timed out after %ss — interrupting the kernel", timeout)
 
-            remaining = None if deadline is None else deadline - time.monotonic()
-            wait = POLL_S if remaining is None else min(POLL_S, max(remaining, 0.0))
+            if give_up_at is not None:
+                # Past the deadline the wait is bounded by the grace window,
+                # not by a deadline already gone negative — a zero wait here
+                # would spin the poll loop hot for the whole interrupt window.
+                wait = POLL_S
+            else:
+                remaining = None if deadline is None else deadline - time.monotonic()
+                wait = POLL_S if remaining is None else min(POLL_S, max(remaining, 0.0))
 
             # iopub first: this is the channel the user is waiting on.
             try:
@@ -378,6 +403,15 @@ class CrowKernel:
                     cell.got_reply = True
 
             if cell.got_reply and cell.saw_idle:
+                notice = None
+                if timed_out:
+                    notice = (
+                        f"(timed out after {timeout}s — the cell was interrupted"
+                        " (Ctrl+C) and the kernel is free again. Everything it"
+                        " wrote is above. Pass a larger timeout=, or timeout=None"
+                        " to wait, for a cell you know runs long.)"
+                    )
+                    cell.raw.extend(f"\n{notice}\n".encode("utf-8"))
                 return (
                     CellResult(
                         raw=cap_raw(bytes(cell.raw)),
@@ -385,16 +419,23 @@ class CrowKernel:
                         status="error" if cell.error else "ok",
                         exit_code=1 if cell.error else 0,
                         streamed=streamed,
+                        timed_out=timed_out,
+                        busy_notice=notice,
                     ),
                     True,
                 )
 
     def _snapshot(
-        self, cell: _Inflight, streamed: bool, timeout: Optional[float]
+        self,
+        cell: _Inflight,
+        streamed: bool,
+        timeout: Optional[float],
+        timed_out: bool = False,
     ) -> CellResult:
         """What has arrived so far, for a cell we stopped waiting on."""
-        result = self._busy(bytearray(cell.raw), timeout, None)
+        result = self._busy(bytearray(cell.raw), timeout, None, timed_out)
         result.streamed = streamed
+        result.timed_out = timed_out
         return result
 
     def _notice(self, notice: str, timeout: Optional[float]) -> CellResult:
@@ -407,6 +448,7 @@ class CrowKernel:
         partial: bytearray,
         timeout: Optional[float],
         on_output: Optional[OutputSink],
+        timed_out: bool = False,
     ) -> CellResult:
         """The honest signal for a cell still running past its timeout.
 
@@ -414,12 +456,21 @@ class CrowKernel:
         surface as (its ``str()`` is empty), which read as "broken" and sent
         the caller to reset a kernel that was merely busy.
         """
-        notice = (
-            f"(kernel busy: the cell did not finish within {timeout}s and is"
-            " still running — its output was not captured this call. Re-call"
-            " execute to collect it once it completes, and pass a longer"
-            " timeout= — or timeout=None to wait — for a long-running cell.)"
-        )
+        if timed_out:
+            notice = (
+                f"(kernel busy: the cell outlived its {timeout}s timeout and"
+                f" did not die to Ctrl+C within {ABANDON_S:.0f}s — it is still"
+                " running and holding the kernel. Re-call execute with empty"
+                " code to collect it if it finishes, or reset=True for a fresh"
+                " kernel.)"
+            )
+        else:
+            notice = (
+                f"(kernel busy: the cell did not finish within {timeout}s and is"
+                " still running — its output was not captured this call. Re-call"
+                " execute to collect it once it completes, and pass a longer"
+                " timeout= — or timeout=None to wait — for a long-running cell.)"
+            )
         return CellResult(
             raw=cap_raw(bytes(partial)),
             text=notice,
@@ -432,16 +483,16 @@ class CrowKernel:
     def abandon(self) -> None:
         """Give up on the running cell and get the kernel back. Non-blocking.
 
-        What a cancel means, as against a timeout. On timeout the caller still
-        wants the cell: it keeps running, ``_inflight`` keeps its output, and a
-        later ``execute("")`` collects it. On cancel the caller is gone and the
-        cell is worth nothing — but the KERNEL is not, and the kernel is behind
+        A timeout interrupts the cell itself (the deadline branch of
+        :meth:`_drain`); abandon is for when the CALLER goes away — above all
+        a ``timeout=None`` cell, the documented way to block on a long one,
+        whose deadline does not exist. The caller is gone and the cell is
+        worth nothing — but the KERNEL is not, and the kernel is behind
         ``_lock``, which the abandoned thread holds until its deadline. With
-        ``timeout=None``, the documented way to block on a long cell, that
-        deadline does not exist, so every later call answers :data:`OCCUPIED`
-        forever. That is the incident this exists for: a cancel on a cell
-        started with ``timeout=1700`` wedged the session for 28 minutes, and
-        then — via the two readers the wedge provoked — killed the server.
+        no deadline, every later call answers :data:`OCCUPIED` forever. That
+        is the incident this exists for: a cancel on a cell started with
+        ``timeout=1700`` wedged the session for 28 minutes, and then — via
+        the two readers the wedge provoked — killed the server.
 
         A flag rather than a direct :meth:`interrupt`, for two reasons. The
         caller is on an ``except CancelledError`` path, where the surrounding
