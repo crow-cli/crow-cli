@@ -56,6 +56,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 from contextlib import suppress
 from pathlib import Path
@@ -93,6 +94,19 @@ _TEXT_TYPES = (
 # playwright's own vocabulary for "when is the page done".
 _WAIT_UNTIL = ("load", "domcontentloaded", "networkidle", "commit")
 _BROWSER_TIMEOUT = 30.0  # seconds; playwright thinks in milliseconds
+
+# brave's scraper returns some result urls as relative "/go/v1/<token>" redirect
+# links, which searxng renders hostless ("http:///go/v1/..."). The token resolves
+# to a "Check this link" interstitial whose HTML carries the real destination in
+# <a class="destination" href="..."> — but ONLY for a browser User-Agent; the
+# default CrowAgent UA gets a JS-only stub with no destination. So resolution is
+# a cheap browser-UA GET, no chromium needed.
+_BRAVE_BASE = "https://search.brave.com"
+_BRAVE_UA = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+)
+_BRAVE_DEST_RE = re.compile(r'class="destination[^"]*"\s+href="([^"]+)"')
 
 # Tri-state: None until the first fetch decides, then a bool for the kernel's
 # lifetime. node does not come and go mid-session, and the check is a
@@ -228,6 +242,54 @@ def _answer(entry) -> str:
 
 
 
+def _is_brave_redirect(url: str) -> bool:
+    """A brave "/go/" redirect token, hostless or full."""
+    return "/go/" in url and (
+        url.startswith("http:///")
+        or url.startswith("/go/")
+        or "search.brave.com/go/" in url
+    )
+
+
+def _brave_repair(url: str) -> str:
+    """Give a hostless brave token a scheme and host so it is fetchable."""
+    if url.startswith("/go/"):
+        return _BRAVE_BASE + url
+    if url.startswith("http:///"):
+        return _BRAVE_BASE + url[len("http://"):]
+    return url
+
+
+async def _brave_real_url(url: str, client: AsyncClient) -> str:
+    """Resolve a brave "/go/" token to its real destination. Fail-soft: any
+    error returns the repaired (still fetchable) brave URL, never raises — a
+    brave outage must not break a search or a fetch."""
+    repaired = _brave_repair(url)
+    with suppress(HTTPError):
+        resp = await client.get(
+            repaired, headers={"User-Agent": _BRAVE_UA}, follow_redirects=True
+        )
+        m = _BRAVE_DEST_RE.search(resp.text)
+        if m:
+            return m.group(1)
+    return repaired
+
+
+async def _resolve_brave_hits(hits: list[WebHit]) -> None:
+    """Resolve brave redirect tokens among the kept hits to real URLs, in
+    place, so ``.hits[].url`` and ``.urls`` point at the actual sites. Bounded
+    concurrency; only the kept (post-limit) hits are resolved, not all raw."""
+    targets = [h for h in hits if _is_brave_redirect(h.url)]
+    if not targets:
+        return
+    sem = asyncio.Semaphore(4)
+    async with AsyncClient(timeout=_TIMEOUT) as client:
+        async def one(hit: WebHit) -> None:
+            async with sem:
+                hit.url = await _brave_real_url(hit.url, client)
+        await asyncio.gather(*(one(h) for h in targets))
+
+
 async def _search(query: str, limit: int) -> WebSearchResult:
     base = os.getenv("SEARXNG_URL", _SEARXNG_URL)
     try:
@@ -249,21 +311,23 @@ async def _search(query: str, limit: int) -> WebSearchResult:
         ) from None
 
     raw = data.get("results") or []
+    # A slice, not `if i == limit - 1: break` — which returned EVERYTHING
+    # when limit was 0.
+    hits = [
+        WebHit(
+            url=str(h.get("url") or ""),
+            title=str(h.get("title") or ""),
+            content=str(h.get("content") or ""),
+            score=float(h.get("score") or 0.0),
+            engines=[str(e) for e in (h.get("engines") or [])],
+            published=str(h.get("publishedDate") or h.get("pubdate") or ""),
+        )
+        for h in raw[:limit]
+    ]
+    await _resolve_brave_hits(hits)
     return WebSearchResult(
         query=query,
-        # A slice, not `if i == limit - 1: break` — which returned EVERYTHING
-        # when limit was 0.
-        hits=[
-            WebHit(
-                url=str(h.get("url") or ""),
-                title=str(h.get("title") or ""),
-                content=str(h.get("content") or ""),
-                score=float(h.get("score") or 0.0),
-                engines=[str(e) for e in (h.get("engines") or [])],
-                published=str(h.get("publishedDate") or h.get("pubdate") or ""),
-            )
-            for h in raw[:limit]
-        ],
+        hits=hits,
         total=len(raw),
         answers=[_answer(a) for a in (data.get("answers") or [])],
         infoboxes=[
@@ -322,6 +386,11 @@ def _extract(body: str, content_type: str) -> tuple[str, str, bool]:
 
 
 async def _fetch(url: str, user_agent: str) -> PageResult:
+    # A brave "/go/" redirect token fetches as an interstitial, not the article;
+    # resolve it to the real destination first (fail-soft to the repaired URL).
+    if _is_brave_redirect(url):
+        async with AsyncClient(timeout=_TIMEOUT) as client:
+            url = await _brave_real_url(url, client)
     try:
         async with AsyncClient(follow_redirects=True, timeout=_TIMEOUT) as client:
             async with client.stream(
@@ -563,6 +632,10 @@ class Web:
             target: the query. Required (a blank query is a caller bug).
             limit: hits to keep (default 10).
 
+        brave returns some urls as hostless "/go/" redirect tokens; the kept
+        hits' tokens are resolved to their real destination urls (best-effort,
+        bounded concurrency), so .urls points at the actual sites.
+
         Raises:
             WebError: missing/blank target, negative limit, or SearXNG
                 unreachable / non-200 / not JSON.
@@ -582,7 +655,8 @@ class Web:
             target: the URL, scheme included ("example.com" alone is an error,
                 not a guess). Required.
             user_agent: default "CrowAgent/1.0". Some sites block obvious bots;
-                for those, web.run is the answer.
+                for those, web.run is the answer. A brave "/go/" redirect url is
+                resolved to its real destination before fetching.
 
         Raises:
             WebError: missing/blank target, DNS/TLS/timeout/missing-scheme,
