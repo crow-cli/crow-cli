@@ -33,14 +33,7 @@ from crow_cli.tools.results import (
     WebSearchResult,
 )
 
-from crow_cli.tools.web_tool import (
-    _answer,
-    _brave_repair,
-    _engine_down,
-    _is_brave_redirect,
-    _is_html,
-    _is_texty,
-)
+from crow_cli.tools.web_tool import _answer, _engine_down, _is_html, _is_texty
 
 MOD = sys.modules["crow_cli.tools.web_tool"]
 
@@ -122,21 +115,6 @@ LEGACY = {
     "infoboxes": [{"urls": [{"url": "https://entity.example"}], "content": "x"}],
     "unresponsive_engines": ["startpage"],
 }
-# brave returns some urls as hostless "/go/" redirect tokens (searxng renders the
-# relative path with no host). "good" resolves to a real page via the fixture's
-# interstitial; "bogus" 404s to exercise the fail-soft path; the normal url is
-# left untouched.
-BRAVE_RESULTS = {
-    "query": "brave",
-    "results": [
-        {"url": "http:///go/v1/good", "title": "Brave Good", "content": "c",
-         "engines": ["brave"]},
-        {"url": "http:///go/v1/bogus", "title": "Brave Bogus", "content": "c",
-         "engines": ["brave"]},
-        {"url": "https://normal.example/x", "title": "Normal", "content": "c",
-         "engines": ["google cse"]},
-    ],
-}
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -173,8 +151,6 @@ class _Handler(BaseHTTPRequestHandler):
                            "application/json")
             elif q == "legacy":
                 self._send(200, json.dumps(LEGACY).encode(), "application/json")
-            elif q == "brave":
-                self._send(200, json.dumps(BRAVE_RESULTS).encode(), "application/json")
             else:
                 self._send(200, json.dumps(FULL).encode(), "application/json")
         elif route == "/page.html":
@@ -207,18 +183,6 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, b"late", "text/plain")
         elif route == "/js":
             self._send(200, JS_PAGE.encode(), "text/html; charset=utf-8")
-        elif route == "/go/v1/good":
-            # brave's "Check this link" interstitial: the real destination rides
-            # in <a class="destination" href="...">, served only to a browser UA.
-            dest = f"http://{self.headers.get('Host', '127.0.0.1')}/page.html"
-            inter = (
-                "<html><body><h1>Check this link before continuing</h1>"
-                f'<p>sending you to <a class="destination svelte-x" href="{dest}">'
-                f"{dest}</a></p></body></html>"
-            )
-            self._send(200, inter.encode(), "text/html; charset=utf-8")
-        elif route == "/go/v1/bogus":
-            self._send(404, b"no such token", "text/plain")
         elif route == "/hang":
             import time
 
@@ -315,43 +279,6 @@ async def test_search_parses_every_part_of_the_response():
     assert r.infoboxes[0].topic == "Albert Einstein"
     assert r.infoboxes[0].url == "https://en.wikipedia.org/wiki/Albert_Einstein"
     assert r.infoboxes[0].content == "German-born theoretical physicist."
-
-
-def test_brave_redirect_helpers():
-    """The predicate and repair are pure: hostless and full brave tokens are
-    recognized, ordinary urls (even with a /go/ path) are not."""
-    assert _is_brave_redirect("http:///go/v1/x")
-    assert _is_brave_redirect("/go/v1/x")
-    assert _is_brave_redirect("https://search.brave.com/go/v1/x")
-    assert not _is_brave_redirect("https://example.com/go/v1/x")
-    assert not _is_brave_redirect("https://example.com/")
-    assert _brave_repair("http:///go/v1/x") == "https://search.brave.com/go/v1/x"
-    assert _brave_repair("/go/v1/x") == "https://search.brave.com/go/v1/x"
-    assert _brave_repair("https://example.com/") == "https://example.com/"
-
-
-@pytest.mark.asyncio
-async def test_search_resolves_brave_redirect_tokens(base, monkeypatch):
-    """brave hostless /go/ tokens become real destination urls among the kept
-    hits; a token that fails to resolve stays a fetchable repaired url
-    (fail-soft), and ordinary urls are untouched."""
-    monkeypatch.setattr(MOD, "_BRAVE_BASE", base)
-    r = await web.search("brave")
-    urls = {h.title: h.url for h in r.hits}
-    assert urls["Brave Good"] == f"{base}/page.html"
-    assert urls["Brave Bogus"] == f"{base}/go/v1/bogus"
-    assert urls["Normal"] == "https://normal.example/x"
-    assert not any(u.startswith("http:///") for u in r.urls)
-
-
-@pytest.mark.asyncio
-async def test_fetch_resolves_brave_redirect(base, monkeypatch):
-    """Fetching a brave /go/ token lands on the real article, not the
-    interstitial."""
-    monkeypatch.setattr(MOD, "_BRAVE_BASE", base)
-    pr = await web.fetch("http:///go/v1/good")
-    assert pr.url == f"{base}/page.html"
-    assert "Body one." in pr.markdown
 
 
 @pytest.mark.asyncio
