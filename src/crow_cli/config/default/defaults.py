@@ -349,6 +349,19 @@ verification. Report the observed result and any unfinished work.
 """
 
 COMPOSE_YAML = """services:
+  # Redis — wake bus + celery broker. Pub/sub carries the "a mailbox row
+  # appeared" poke from whoever finished the work to the agent process that
+  # owns the session; the rows themselves live in sqlite, so a missed poke
+  # costs latency, never a wake. appendonly is for the celery side, which queues.
+  redis:
+    image: redis:7-alpine
+    restart: always
+    ports:
+      - "${REDIS_PORT}:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+
   litellm:
     image: ghcr.io/berriai/litellm:main-v1.82.6-nightly
     restart: always
@@ -466,6 +479,7 @@ networks:
 volumes:
   database_data:
     driver: local
+  redis_data:
   postgres_data:
   rustfs_data_0:
   rustfs_data_1:

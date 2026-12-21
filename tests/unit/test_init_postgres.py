@@ -13,7 +13,7 @@ from crow_cli.cli.init_cmd import run_init
 from crow_cli.config import Config, apply_config_overrides
 from crow_cli.config.default.defaults import COMPOSE_YAML
 
-_CLEAN_PREFIXES = ("LLM_", "YES_INSTALL_", "RUSTFS_", "POSTGRES_")
+_CLEAN_PREFIXES = ("LLM_", "YES_INSTALL_", "RUSTFS_", "POSTGRES_", "REDIS_", "BRAVE_")
 
 
 def test_compose_template_parses_with_postgres():
@@ -41,8 +41,11 @@ def test_run_init_yes_mode_renders_postgres(tmp_path, monkeypatch):
     assert "postgres" in compose["services"]
     assert "postgres_data" in compose["volumes"]
     assert "rustfs" in compose["services"]  # yes-mode installs the full stack
+    assert "redis" in compose["services"]  # core infra, never opt-in
+    assert "redis_data" in compose["volumes"]
 
     env_text = (tmp_path / ".env").read_text()
+    assert "REDIS_PORT=6379" in env_text
     assert "POSTGRES_PORT=5432" in env_text
     assert "POSTGRES_USER=crow" in env_text
     assert "POSTGRES_DB=crow" in env_text
@@ -69,10 +72,10 @@ def test_run_init_skip_postgres_keeps_sqlite(tmp_path, monkeypatch):
         if key.startswith(_CLEAN_PREFIXES):
             monkeypatch.delenv(key, raising=False)
 
-    # provider loop: one provider with an empty key, then stop; rustfs
-    # keys (interactive mode prompts for them)
+    # provider loop: one provider with an empty key, then stop; brave key
+    # skipped; rustfs keys (interactive mode prompts for them)
     prompt_answers = iter(
-        ["testprov", "http://localhost:1234", "rustfsadmin", "rustfsadmin"]
+        ["testprov", "http://localhost:1234", "", "rustfsadmin", "rustfsadmin"]
     )
     monkeypatch.setattr(
         "rich.prompt.Prompt.ask", staticmethod(lambda *a, **k: next(prompt_answers))
@@ -92,6 +95,7 @@ def test_run_init_skip_postgres_keeps_sqlite(tmp_path, monkeypatch):
 
     compose = yaml.safe_load((tmp_path / "compose.yaml").read_text())
     assert "postgres" not in compose["services"]
+    assert "redis" in compose["services"]  # core infra survives every skip
     cfg = yaml.safe_load((tmp_path / "config.yaml").read_text())
     assert cfg["db_uri"].startswith("sqlite:///")
     assert "POSTGRES_PASSWORD" not in (tmp_path / ".env").read_text()

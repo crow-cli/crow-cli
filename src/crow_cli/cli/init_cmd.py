@@ -295,10 +295,53 @@ def run_init(config_dir: Path, yes: bool = False, source: bool = True):
                 break
 
     # =========================================================================
-    # STEP 2: RustFS (S3 object store for images)
+    # STEP 1b: Web search (Brave Search API)
     # =========================================================================
     console.print(
-        "\n[bold cyan]═══ Step 2: RustFS (S3 image store) ═══[/bold cyan]\n"
+        "\n[bold cyan]═══ Step 1b: Web Search (Brave API) ═══[/bold cyan]\n"
+    )
+    console.print(
+        "web.search runs on the Brave Search API. Create an account at "
+        "[cyan]https://brave.com/search/api/[/cyan] and copy a key from "
+        "[cyan]https://api-dashboard.search.brave.com[/cyan] — the free plan "
+        "includes $5 of credit per month (~1000 queries)."
+    )
+    if yes:
+        brave_key = os.environ.get("BRAVE_API_KEY", "").strip()
+        if brave_key:
+            console.print("[cyan]✓[/cyan] Found BRAVE_API_KEY in env vars")
+    else:
+        brave_key = Prompt.ask(
+            "Brave API key (blank to skip)",
+            default=os.environ.get("BRAVE_API_KEY", ""),
+            password=True,
+        ).strip()
+    if brave_key:
+        env_vars["BRAVE_API_KEY"] = brave_key
+    else:
+        console.print(
+            "[yellow]⊘ No Brave key — web.search will raise until you add "
+            f"BRAVE_API_KEY to {env_file}[/yellow]"
+        )
+
+    # =========================================================================
+    # STEP 2: Redis (wake bus + celery broker — core, always installed)
+    # =========================================================================
+    console.print(
+        "\n[bold cyan]═══ Step 2: Redis (wake bus + timers) ═══[/bold cyan]\n"
+    )
+    console.print(
+        "[dim]Core infrastructure, always installed (requires Docker): "
+        "pub/sub delivers instant wakes between agents — without it wakes "
+        "fall back to a 30s poll — and celery timers queue here.[/dim]"
+    )
+    env_vars["REDIS_PORT"] = os.environ.get("REDIS_PORT", "6379")
+
+    # =========================================================================
+    # STEP 2b: RustFS (S3 object store for images)
+    # =========================================================================
+    console.print(
+        "\n[bold cyan]═══ Step 2b: RustFS (S3 image store) ═══[/bold cyan]\n"
     )
 
     setup_rustfs = None
@@ -329,10 +372,10 @@ def run_init(config_dir: Path, yes: bool = False, source: bool = True):
             )
 
     # =========================================================================
-    # STEP 2b: PostgreSQL (shared memory database)
+    # STEP 2c: PostgreSQL (shared memory database)
     # =========================================================================
     console.print(
-        "\n[bold cyan]═══ Step 2b: PostgreSQL (shared memory DB) ═══[/bold cyan]\n"
+        "\n[bold cyan]═══ Step 2c: PostgreSQL (shared memory DB) ═══[/bold cyan]\n"
     )
 
     setup_postgres = None
@@ -401,6 +444,13 @@ def run_init(config_dir: Path, yes: bool = False, source: bool = True):
     s_table = Table(title="Services", show_header=True)
     s_table.add_column("Service", style="cyan")
     s_table.add_column("Status", style="green")
+    s_table.add_row("Redis", "✓ Docker (wake bus + timers)")
+    s_table.add_row(
+        "Web search",
+        "Brave API (key set)"
+        if env_vars.get("BRAVE_API_KEY")
+        else "Brave API — add BRAVE_API_KEY to .env",
+    )
     s_table.add_row("RustFS", "✓ Docker" if setup_rustfs else "✗ Skip")
     s_table.add_row("PostgreSQL", "✓ Docker" if setup_postgres else "✗ Skip")
     s_table.add_row(
@@ -486,6 +536,8 @@ def run_init(config_dir: Path, yes: bool = False, source: bool = True):
     available_services = compose_template.get("services", {})
     active_services: dict[str, Any] = {}
 
+    # Redis is core infra (wake bus + celery broker), not opt-in.
+    active_services["redis"] = available_services["redis"]
     if setup_rustfs:
         for svc in ("rustfs", "volume-permission-helper"):
             if svc in available_services:

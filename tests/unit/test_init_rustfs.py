@@ -33,7 +33,7 @@ def test_compose_template_parses_with_rustfs():
 def test_run_init_yes_mode_renders_rustfs(tmp_path, monkeypatch):
     # keep yes-mode provider sniffing from picking up real LLM_* env vars
     for key in list(os.environ):
-        if key.startswith("LLM_") or key.startswith(("YES_INSTALL_", "RUSTFS_")):
+        if key.startswith(("LLM_", "YES_INSTALL_", "RUSTFS_", "REDIS_", "BRAVE_")):
             monkeypatch.delenv(key, raising=False)
 
     run_init(config_dir=tmp_path, yes=True, source=False)
@@ -43,6 +43,7 @@ def test_run_init_yes_mode_renders_rustfs(tmp_path, monkeypatch):
     assert "volume-permission-helper" in compose["services"]
     assert "rustfs-network" in compose["networks"]
     assert "rustfs_data_3" in compose["volumes"]
+    assert "redis" in compose["services"]  # core infra, always installed
 
     # secrets land in .env, not in compose
     env_text = (tmp_path / ".env").read_text()
