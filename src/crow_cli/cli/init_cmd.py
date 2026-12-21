@@ -39,7 +39,6 @@ from crow_cli.cli.source import (
 )
 from crow_cli.config.default import (
     COMPOSE_YAML,
-    SEARXNG_SETTINGS_YML,
     SYSTEM_PROMPT,
 )
 
@@ -296,38 +295,10 @@ def run_init(config_dir: Path, yes: bool = False, source: bool = True):
                 break
 
     # =========================================================================
-    # STEP 2: SearXNG
-    # =========================================================================
-    console.print("\n[bold cyan]═══ Step 2: SearXNG (Local Search) ═══[/bold cyan]\n")
-
-    setup_searxng = None
-    if yes:
-        setup_searxng = True
-        searxng_port = os.environ.get("SEARXNG_PORT", "2946")
-        env_vars["SEARXNG_PORT"] = searxng_port
-        console.print("[dim]→ --yes mode: defaulting to SearXNG install[/dim]")
-    elif os.environ.get("YES_INSTALL_SEARXNG", "").lower() in ("1", "true", "yes"):
-        setup_searxng = True
-        console.print("[dim]→ YES_INSTALL_SEARXNG=1 detected, skipping prompt[/dim]")
-        searxng_port = os.environ.get("SEARXNG_PORT", "2946")
-        env_vars["SEARXNG_PORT"] = searxng_port
-    else:
-        setup_searxng = Confirm.ask(
-            "Set up local SearXNG search instance? (Requires Docker)",
-            default=True,
-        )
-
-        if setup_searxng:
-            searxng_port = Prompt.ask("SearXNG port", default="2946")
-            env_vars["SEARXNG_PORT"] = searxng_port
-        else:
-            searxng_port = None
-
-    # =========================================================================
-    # STEP 2b: RustFS (S3 object store for images)
+    # STEP 2: RustFS (S3 object store for images)
     # =========================================================================
     console.print(
-        "\n[bold cyan]═══ Step 2b: RustFS (S3 image store) ═══[/bold cyan]\n"
+        "\n[bold cyan]═══ Step 2: RustFS (S3 image store) ═══[/bold cyan]\n"
     )
 
     setup_rustfs = None
@@ -358,10 +329,10 @@ def run_init(config_dir: Path, yes: bool = False, source: bool = True):
             )
 
     # =========================================================================
-    # STEP 2c: PostgreSQL (shared memory database)
+    # STEP 2b: PostgreSQL (shared memory database)
     # =========================================================================
     console.print(
-        "\n[bold cyan]═══ Step 2c: PostgreSQL (shared memory DB) ═══[/bold cyan]\n"
+        "\n[bold cyan]═══ Step 2b: PostgreSQL (shared memory DB) ═══[/bold cyan]\n"
     )
 
     setup_postgres = None
@@ -430,7 +401,6 @@ def run_init(config_dir: Path, yes: bool = False, source: bool = True):
     s_table = Table(title="Services", show_header=True)
     s_table.add_column("Service", style="cyan")
     s_table.add_column("Status", style="green")
-    s_table.add_row("SearXNG", "✓ Docker" if setup_searxng else "✗ Skip")
     s_table.add_row("RustFS", "✓ Docker" if setup_rustfs else "✗ Skip")
     s_table.add_row("PostgreSQL", "✓ Docker" if setup_postgres else "✗ Skip")
     s_table.add_row(
@@ -511,22 +481,11 @@ def run_init(config_dir: Path, yes: bool = False, source: bool = True):
 
 
 
-    # SearXNG compose + settings (written but NOT started)
-    if setup_searxng:
-        searxng_dir = config_dir / "searxng"
-        searxng_dir.mkdir(exist_ok=True)
-
-        with open(searxng_dir / "settings.yml", "w") as f:
-            f.write(SEARXNG_SETTINGS_YML)
-        console.print(f"[green]✓[/green] Wrote SearXNG settings.yml")
-
     # Build compose.yaml from defaults — selectively include services
     compose_template = yaml.safe_load(COMPOSE_YAML)
     available_services = compose_template.get("services", {})
     active_services: dict[str, Any] = {}
 
-    if setup_searxng and "searxng" in available_services:
-        active_services["searxng"] = available_services["searxng"]
     if setup_rustfs:
         for svc in ("rustfs", "volume-permission-helper"):
             if svc in available_services:

@@ -697,9 +697,8 @@ async def test_string_mode_api_is_gone():
 
 @pytest.mark.asyncio
 async def test_missing_and_blank_target():
-    """A blank query is a caller bug, and SearXNG answers one with a plugin's
-    clock reading instead of an error — a nonsense success that hides the
-    mistake."""
+    """A blank query is a caller bug — raising is the only honest answer.
+    A backend that "answers" it with something clever hides the mistake."""
     for mode in ("search", "fetch"):
         with pytest.raises(WebError, match=rf"web.{mode} requires target="):
             await getattr(web, mode)()

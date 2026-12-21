@@ -338,7 +338,7 @@ class SubagentDriver:
                     # USER — because it exists to launch other people's servers.
                     # A crow child is not somebody else's server: v1 inherited the
                     # whole environment, and the trim silently loses shell-exported
-                    # API keys, SEARXNG_URL, CROW_MEMORY_PORT and everything else
+                    # API keys, BRAVE_API_KEY, CROW_MEMORY_PORT and everything else
                     # this process was built out of. child_config() forwards the
                     # two config pointers as argv, which covers config resolution
                     # and nothing else.

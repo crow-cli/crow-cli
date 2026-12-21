@@ -2,7 +2,7 @@
 
 Config/load/defaults/overrides live here (moved out of crow_cli/agent:
 everybody's using it — agent, CLI client, MCP server, tests). The default
-file templates (config.yaml, compose.yaml, system prompt, searxng) live in
+file templates (config.yaml, compose.yaml, system prompt) live in
 crow_cli.config.default.
 """
 

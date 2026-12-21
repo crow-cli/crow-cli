@@ -33,7 +33,7 @@ def test_compose_template_parses_with_rustfs():
 def test_run_init_yes_mode_renders_rustfs(tmp_path, monkeypatch):
     # keep yes-mode provider sniffing from picking up real LLM_* env vars
     for key in list(os.environ):
-        if key.startswith("LLM_") or key.startswith(("YES_INSTALL_", "RUSTFS_", "SEARXNG_")):
+        if key.startswith("LLM_") or key.startswith(("YES_INSTALL_", "RUSTFS_")):
             monkeypatch.delenv(key, raising=False)
 
     run_init(config_dir=tmp_path, yes=True, source=False)

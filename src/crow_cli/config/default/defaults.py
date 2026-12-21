@@ -349,18 +349,6 @@ verification. Report the observed result and any unfinished work.
 """
 
 COMPOSE_YAML = """services:
-  searxng:
-    image: searxng/searxng
-    restart: always
-
-    ports:
-      - "${SEARXNG_PORT}:8080"
-    environment:
-      - BASE_URL=http://0.0.0.0:${SEARXNG_PORT}
-      - INSTANCE_NAME=crow-index
-    volumes:
-      - ./searxng/:/etc/searxng
-
   litellm:
     image: ghcr.io/berriai/litellm:main-v1.82.6-nightly
     restart: always

@@ -13,7 +13,7 @@ from crow_cli.cli.init_cmd import run_init
 from crow_cli.config import Config, apply_config_overrides
 from crow_cli.config.default.defaults import COMPOSE_YAML
 
-_CLEAN_PREFIXES = ("LLM_", "YES_INSTALL_", "RUSTFS_", "SEARXNG_", "POSTGRES_")
+_CLEAN_PREFIXES = ("LLM_", "YES_INSTALL_", "RUSTFS_", "POSTGRES_")
 
 
 def test_compose_template_parses_with_postgres():
@@ -69,10 +69,10 @@ def test_run_init_skip_postgres_keeps_sqlite(tmp_path, monkeypatch):
         if key.startswith(_CLEAN_PREFIXES):
             monkeypatch.delenv(key, raising=False)
 
-    # provider loop: one provider with an empty key, then stop; searxng
-    # port; rustfs keys (interactive mode prompts for them)
+    # provider loop: one provider with an empty key, then stop; rustfs
+    # keys (interactive mode prompts for them)
     prompt_answers = iter(
-        ["testprov", "http://localhost:1234", "2946", "rustfsadmin", "rustfsadmin"]
+        ["testprov", "http://localhost:1234", "rustfsadmin", "rustfsadmin"]
     )
     monkeypatch.setattr(
         "rich.prompt.Prompt.ask", staticmethod(lambda *a, **k: next(prompt_answers))
@@ -84,7 +84,7 @@ def test_run_init_skip_postgres_keeps_sqlite(tmp_path, monkeypatch):
             return False
         if "another provider" in question:
             return False
-        return True  # searxng, rustfs, looks-good
+        return True  # rustfs, looks-good
 
     monkeypatch.setattr("rich.prompt.Confirm.ask", staticmethod(confirm))
 

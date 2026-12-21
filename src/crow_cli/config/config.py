@@ -20,7 +20,6 @@ from pydantic import BaseModel, ValidationError
 from crow_cli.config.default import (
     COMPOSE_YAML,
     CONFIG_YAML,
-    SEARXNG_SETTINGS_YML,
     SYSTEM_PROMPT,
 )
 from crow_cli.agent.logger import setup_logger
@@ -48,7 +47,6 @@ _DEFAULT_FILES: dict[str, str] = {
     "config.yaml": CONFIG_YAML,
     "compose.yaml": COMPOSE_YAML,
     "prompts/system_prompt.jinja2": SYSTEM_PROMPT,
-    "searxng/settings.yml": SEARXNG_SETTINGS_YML,
 }
 
 
