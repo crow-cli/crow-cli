@@ -269,7 +269,6 @@ async def _search(query: str, limit: int) -> WebSearchResult:
                     ]
                     if s
                 ),
-                engines=["brave"],
                 published=str(h.get("page_age") or ""),
             )
             for h in raw[:limit]
@@ -301,7 +300,6 @@ async def _context(query: str, max_tokens: int) -> WebContextResult:
                 url=str(g.get("url") or ""),
                 title=str(g.get("title") or ""),
                 content="\n".join(str(s) for s in (g.get("snippets") or [])),
-                engines=["brave"],
             )
             for g in generic
         ],
@@ -591,7 +589,7 @@ class Web:
         """Search the web via the Brave Search API. Returns WebSearchResult
         (.hits, .urls, .infoboxes, .suggestions, .corrections, .total,
         .truncated). Verified live: hits carry description + extra_snippets
-        as .content, page_age as .published, engines=["brave"].
+        as .content and page_age as .published.
 
         Args:
             target: the query. Required (a blank query is a caller bug).

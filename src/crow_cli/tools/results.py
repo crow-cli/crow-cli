@@ -324,16 +324,14 @@ _PAGE_WINDOW = 5000
 class WebHit:
     """One search result — a plain record, not a channel of its own.
 
-    ``engines`` names the backend that returned this URL (["brave"] since
-    the Brave refactor); ``score`` stays for contract compatibility and is
-    0.0 — Brave ranks by position, which the list order already carries.
+    ``score`` stays for contract compatibility and is 0.0 — Brave ranks by
+    position, which the list order already carries.
     """
 
     url: str
     title: str
     content: str
     score: float = 0.0
-    engines: list[str] = field(default_factory=list)
     published: str = ""
 
 
@@ -357,10 +355,10 @@ class WebSearchResult(ToolResult):
 
     ``infoboxes``, ``suggestions`` (Brave's related queries) and
     ``corrections`` (spellcheck) carry the extra parts of Brave's response.
-    ``answers`` and ``unresponsive`` are legacy SearXNG fields, always empty
-    now: a single paid backend either answers or RAISES — quota and rate
-    limits come back as WebError naming Brave's own error code, never as a
-    silently thin result list.
+    ``answers`` is a legacy SearXNG field, always empty now: a single paid
+    backend either answers or RAISES — quota and rate limits come back as
+    WebError naming Brave's own error code, never as a silently thin result
+    list.
     """
 
     query: str
@@ -370,7 +368,6 @@ class WebSearchResult(ToolResult):
     infoboxes: list[WebInfobox] = field(default_factory=list)
     suggestions: list[str] = field(default_factory=list)
     corrections: list[str] = field(default_factory=list)
-    unresponsive: list[str] = field(default_factory=list)
 
     result_kind = "search"
 
@@ -402,8 +399,6 @@ class WebSearchResult(ToolResult):
             notes.append(f"corrections: {', '.join(self.corrections)}")
         if self.suggestions:
             notes.append(f"suggestions: {', '.join(self.suggestions)}")
-        if self.unresponsive:
-            notes.append(f"ENGINES DOWN: {', '.join(self.unresponsive)}")
         head = f"{self.query} — {len(self.hits)} of {self.total} hits"
         return "\n".join([head, *blocks, *notes])
 
