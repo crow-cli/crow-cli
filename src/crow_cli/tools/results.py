@@ -324,9 +324,9 @@ _PAGE_WINDOW = 5000
 class WebHit:
     """One search result — a plain record, not a channel of its own.
 
-    ``score`` is SearXNG's aggregate relevance and ``engines`` the engines
-    that returned this URL, which is how one engine's opinion is told apart
-    from five engines agreeing.
+    ``engines`` names the backend that returned this URL (["brave"] since
+    the Brave refactor); ``score`` stays for contract compatibility and is
+    0.0 — Brave ranks by position, which the list order already carries.
     """
 
     url: str
@@ -339,7 +339,7 @@ class WebHit:
 
 @dataclass
 class WebInfobox:
-    """An entity card — SearXNG's encyclopaedic answer to "python"."""
+    """An entity card — Brave's encyclopaedic answer to "python"."""
 
     topic: str
     url: str
@@ -355,18 +355,17 @@ class WebSearchResult(ToolResult):
     ``await asyncio.gather(*[web.search(q) for q in queries])`` and gets
     real parallelism plus one of these per query.
 
-    ``answers``, ``infoboxes``, ``suggestions``, ``corrections`` and
-    ``unresponsive`` are the parts of SearXNG's response the MCP tool threw
-    away. ``unresponsive`` is the important one: ``["duckduckgo (CAPTCHA)"]``
-    is the difference between "thin results, refine the query" and "thin
-    results, the backend is degraded" — and web search is not optional
-    equipment, so a degraded backend must not be able to hide behind an
-    empty result list.
+    ``infoboxes``, ``suggestions`` (Brave's related queries) and
+    ``corrections`` (spellcheck) carry the extra parts of Brave's response.
+    ``answers`` and ``unresponsive`` are legacy SearXNG fields, always empty
+    now: a single paid backend either answers or RAISES — quota and rate
+    limits come back as WebError naming Brave's own error code, never as a
+    silently thin result list.
     """
 
     query: str
     hits: list[WebHit]
-    total: int = 0  # hits SearXNG returned, before the limit
+    total: int = 0  # hits Brave returned, before the limit
     answers: list[str] = field(default_factory=list)
     infoboxes: list[WebInfobox] = field(default_factory=list)
     suggestions: list[str] = field(default_factory=list)
@@ -407,6 +406,44 @@ class WebSearchResult(ToolResult):
             notes.append(f"ENGINES DOWN: {', '.join(self.unresponsive)}")
         head = f"{self.query} — {len(self.hits)} of {self.total} hits"
         return "\n".join([head, *blocks, *notes])
+
+
+@dataclass
+class WebContextResult(ToolResult):
+    """Brave LLM-context grounding: passages pre-extracted for the query.
+
+    Where search returns links to go read, context returns the reading
+    itself — relevance-picked snippets per source URL, under a token
+    budget. ``hits`` reuses WebHit (content = the joined snippets) so
+    ``.urls`` and the print rendering work the same; ``sources`` is Brave's
+    per-URL metadata (hostname, age, snippet) keyed by URL.
+    """
+
+    query: str
+    hits: list[WebHit]
+    sources: dict = field(default_factory=dict)
+
+    result_kind = "context"
+
+    def acp_payload(self) -> dict:
+        return {
+            "content": "text",
+            "text": self.text,
+            "subject": self.query,
+        }
+
+    @property
+    def urls(self) -> list[str]:
+        return [h.url for h in self.hits]
+
+    @property
+    def text(self) -> str:
+        blocks = [
+            f"{i}. {h.title}\n   {h.url}\n   {h.content}"
+            for i, h in enumerate(self.hits, 1)
+        ]
+        head = f"{self.query} — {len(self.hits)} grounded sources"
+        return "\n".join([head, *blocks])
 
 
 @dataclass
