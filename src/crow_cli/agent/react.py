@@ -339,8 +339,11 @@ def process_chunk(
     delta = chunk.choices[0].delta
     new_tokens: list[tuple[str | None, Any]] = []
 
-    # Check reasoning_content first
-    reasoning_chunk = getattr(delta, "reasoning_content", None)
+    # Check reasoning_content first; OpenRouter names the same stream
+    # `reasoning` instead.
+    reasoning_chunk = getattr(delta, "reasoning_content", None) or getattr(
+        delta, "reasoning", None
+    )
     if reasoning_chunk is not None and reasoning_chunk != "":
         thinking.append(reasoning_chunk)
         new_tokens.append(("thinking", reasoning_chunk))
