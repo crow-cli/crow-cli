@@ -116,8 +116,10 @@ recreated. Kernels are isolated by session id.
 
 `print()` is the output channel. The last expression is not returned, and an
 unprinted value never reaches you. On an error, stdout from that cell may be
-lost, so print important intermediate results. A timeout does not kill the
-cell; it may remain busy and its output can be collected by a later call.
+lost, so print important intermediate results. A timeout interrupts the cell
+(Ctrl+C) and frees the kernel — its output up to the interrupt is returned with
+timed_out=true. Pass a larger timeout, or None to wait, for a cell you know
+runs long.
 </HARNESS>
 
 {% if compact_threshold %}
@@ -347,17 +349,18 @@ verification. Report the observed result and any unfinished work.
 """
 
 COMPOSE_YAML = """services:
-  searxng:
-    image: searxng/searxng
+  # Redis — wake bus + celery broker. Pub/sub carries the "a mailbox row
+  # appeared" poke from whoever finished the work to the agent process that
+  # owns the session; the rows themselves live in sqlite, so a missed poke
+  # costs latency, never a wake. appendonly is for the celery side, which queues.
+  redis:
+    image: redis:7-alpine
     restart: always
-
     ports:
-      - "${SEARXNG_PORT}:8080"
-    environment:
-      - BASE_URL=http://0.0.0.0:${SEARXNG_PORT}
-      - INSTANCE_NAME=crow-index
+      - "${REDIS_PORT}:6379"
+    command: ["redis-server", "--appendonly", "yes"]
     volumes:
-      - ./searxng/:/etc/searxng
+      - redis_data:/data
 
   litellm:
     image: ghcr.io/berriai/litellm:main-v1.82.6-nightly
@@ -476,6 +479,7 @@ networks:
 volumes:
   database_data:
     driver: local
+  redis_data:
   postgres_data:
   rustfs_data_0:
   rustfs_data_1:

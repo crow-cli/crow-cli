@@ -166,6 +166,24 @@ async def test_run_timeout_kills_the_whole_group(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_cancelling_the_call_kills_the_whole_group(tmp_path):
+    """An interrupted cell (execute timeout or cancel) must not leave the child
+    it was blocking on running. The child is in its own session, so the Ctrl+C
+    that killed the cell never reaches it — proc.run kills the group itself."""
+    marker = tmp_path / "survived"
+    cmd = f"(sleep 1.5; echo x > {marker}) & sleep 30"
+    task = asyncio.create_task(proc.run(cmd, timeout=30))
+    await asyncio.sleep(0.5)  # let the child take its group
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert not _sleeps_left(), "the group leader outlived the cancelled call"
+    await asyncio.sleep(2.0)
+    assert not marker.exists(), "a grandchild outlived the group kill"
+
+
+@pytest.mark.asyncio
 async def test_run_returns_when_a_background_child_holds_the_pipe():
     """THE trap. bash exits; the backgrounded sleep keeps the stdout pipe's
     write end open, so EOF never arrives. proc waits on the PROCESS, then

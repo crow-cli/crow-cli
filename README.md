@@ -59,7 +59,7 @@ Then configure it and start the backing services:
 
 ```bash
 crow-cli init                                 # wizard: provider, model, secrets, services
-cd ~/.agents/crow && docker compose up -d     # starts SearXNG (written by init, not started by it)
+cd ~/.agents/crow && docker compose up -d     # starts Redis etc. (written by init, not started by it)
 ```
 
 `crow-cli init` walks you through provider and model selection and writes:
@@ -68,7 +68,7 @@ cd ~/.agents/crow && docker compose up -d     # starts SearXNG (written by init,
 |------|------------|
 | `~/.agents/crow/config.yaml` | providers, models, `mcpServers`, `agent_servers`, `db_uri` |
 | `~/.agents/crow/.env` | secrets, referenced from the config as `${VAR}` (chmod 600) |
-| `~/.agents/crow/compose.yaml` + `searxng/settings.yml` | the services init offers: SearXNG, PostgreSQL, RustFS |
+| `~/.agents/crow/compose.yaml` | the services: Redis (always — wake bus + timers), plus optional PostgreSQL and RustFS |
 | `~/.agents/crow/prompts/` | `system_prompt.jinja2` — edit it, it is yours |
 | `~/.agents/crow/src/` | checkouts init clones and `uv sync`s: `crow-cli`, `crow` (the clients) and `crow-cli.github.io` (the website). `--no-source` skips them |
 | `~/.agents/skills/crow-cli` | the crow-cli skill, installed globally on purpose: it is the BIOS, so an agent can repair a broken spawn |
@@ -285,9 +285,13 @@ The v2 surface is one tool: a **persistent IPython kernel** that survives the wh
 
 sqlite by default (single machine, zero setup); point `db_uri` at PostgreSQL for memory shared across machines, so agents on any box see the same sessions, messages and task mailboxes. Search is a real index on both backends — an FTS5 virtual table with bm25 ranking on sqlite. The layer lives in `src/crow_cli/memory` and is tested in `tests/memory/test_store.py`.
 
-### SearXNG — web search
+### Brave — web search
 
-crow-cli ships a maintained SearXNG configuration (stored as Python, so it survives a PyInstaller freeze — sorry) so search works out of the box without hand-editing SearXNG settings. `crow-cli init` writes `compose.yaml` and `searxng/settings.yml`; `docker compose up -d` in `~/.agents/crow` starts it.
+`web.search` and `web.context` run on the Brave Search API. Create an account at <https://brave.com/search/api/> and copy a key from <https://api-dashboard.search.brave.com> — the free plan includes $5 of credit per month (~1000 queries). `crow-cli init` prompts for the key and writes it to `~/.agents/crow/.env` as `BRAVE_API_KEY`; without it `web.search` raises an actionable error.
+
+### Redis — wake bus + timers
+
+Redis is core infrastructure, always written into `compose.yaml` by init: pub/sub delivers instant wakes between agents (without it, wakes fall back to a 30s poll) and celery timers queue there. `docker compose up -d` in `~/.agents/crow` starts it.
 
 ### Skills
 

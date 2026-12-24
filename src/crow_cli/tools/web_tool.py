@@ -1,9 +1,11 @@
-"""web — search, fetch, run: the web, Python-shaped.
+"""web — search, context, fetch, run: the web, Python-shaped.
 
 Modes:
-- ``search`` — ONE query to SearXNG -> structured hits (url, title, content,
-  score, engines) plus the answers, infoboxes, suggestions, corrections and
-  DOWN ENGINES SearXNG also returns and the MCP tool discarded.
+- ``search`` — ONE query to the Brave Search API -> structured hits (url,
+  title, content, published) plus the infoboxes, related-query suggestions
+  and spellcheck corrections Brave also returns.
+- ``context`` — ONE query to Brave's LLM-context endpoint -> pre-extracted
+  passages per source URL under a token budget: grounding without a fetch.
 - ``fetch``  — ONE URL -> the whole page: ``.markdown`` (readability +
   markdownify) and ``.html`` (raw), with ``.text`` a windowed rendering.
 - ``run``    — ONE URL in a real headless chromium -> the same PageResult,
@@ -46,16 +48,19 @@ the Node driver — playwright-python is JSON-RPC to a node subprocess, not an
 FFI binding) and the async API only, because the sync one greenlet-switches
 into its own event loop and a cell already runs inside ipykernel's.
 
-SearXNG at $SEARXNG_URL (default http://localhost:2946). Down is an ERROR
-naming the URL, never an empty result — "no results" is exactly how a broken
-backend hides, and web search is not optional equipment.
+Brave Search API at https://api.search.brave.com/res/v1, key from
+$BRAVE_API_KEY (~/.agents/crow/.env, load_dotenv'd into every kernel). A
+missing key, a 429 (QUOTA_LIMITED = the month's credit is gone; RATE_LIMITED
+= per-second, back off) or any non-200 is an ERROR naming Brave's own error
+code, never an empty result — "no results" is exactly how a broken backend
+hides, and web search is not optional equipment.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import os
+import re
 import shutil
 from contextlib import suppress
 from pathlib import Path
@@ -67,6 +72,7 @@ from .results import (
     BrowserClosed,
     PageResult,
     VisionResult,
+    WebContextResult,
     WebError,
     WebHit,
     WebInfobox,
@@ -74,7 +80,7 @@ from .results import (
 )
 
 
-_SEARXNG_URL = "http://localhost:2946"
+_BRAVE_URL = "https://api.search.brave.com/res/v1"
 _DEFAULT_LIMIT = 10
 _TIMEOUT = 30.0
 _MAX_PAGE_BYTES = 10 * 1024 * 1024
@@ -180,75 +186,73 @@ def _seconds(timeout: float | None) -> float:
     return float(timeout)
 
 
-def _first_url(infobox: dict) -> str:
-    for link in infobox.get("urls") or []:
-        if isinstance(link, dict) and link.get("url"):
-            return str(link["url"])
-    return ""
+_TAG_RE = re.compile(r"<[^>]+>")
 
 
-def _engine_down(entry) -> str:
-    """SearXNG reports ["duckduckgo", "CAPTCHA"]; older builds report a bare
-    engine name. The reason is the useful half — CAPTCHA means retry later,
-    an empty result means refine the query."""
-    if isinstance(entry, (list, tuple)) and entry:
-        reason = str(entry[1]) if len(entry) > 1 and entry[1] else ""
-        return f"{entry[0]} ({reason})" if reason else str(entry[0])
-    return str(entry)
+def _plain(text: str) -> str:
+    """Brave marks query terms with <strong> in descriptions and titles;
+    the content field is for reading, not rendering."""
+    return _TAG_RE.sub("", text or "").strip()
 
 
-_ANSWER_BOILERPLATE = ("template", "parsed_url", "engine", "score", "url")
+async def _brave_get(path: str, params: dict) -> dict:
+    """One authenticated GET against the Brave Search API, JSON back.
 
-
-def _answer(entry) -> str:
-    """The text of one SearXNG answer.
-
-    ``Answer`` (searx/result_types/answer.py) carries it in ``answer``, and
-    that is the shape a plugin returns — ``{"url": null, "engine": "plugin:
-    time_zone", "parsed_url": null, "template": "answer/legacy.html",
-    "answer": "Sep 6, 2026, 8:24:44 AM"}``. str() of that dict buries the one
-    field worth reading under four that are rendering boilerplate. Other
-    answer types (Translations, WeatherAnswer) have no ``answer`` key at all,
-    so those come through as JSON minus the boilerplate: still structured,
-    still readable, nothing invented.
+    Non-200 raises with Brave's own error code and detail — the actionable
+    half of a 429: QUOTA_LIMITED means the month's credit is gone,
+    RATE_LIMITED means back off a second. Same status, different remedy.
     """
-    if isinstance(entry, str):
-        return entry
-    if isinstance(entry, dict):
-        text = entry.get("answer")
-        if text:
-            return str(text)
-        rest = {
-            k: v
-            for k, v in entry.items()
-            if k not in _ANSWER_BOILERPLATE and v not in (None, "", [], {})
-        }
-        return json.dumps(rest, ensure_ascii=False, default=str)
-    return str(entry)
+    key = os.getenv("BRAVE_API_KEY", "")
+    if not key:
+        raise WebError(
+            "BRAVE_API_KEY is not set — web.search talks to the Brave Search"
+            " API. Put the key in ~/.agents/crow/.env (load_dotenv ships it"
+            " to every kernel)."
+        )
+    try:
+        # `async with`, unlike the MCP tool, which built an AsyncClient per
+        # call and never closed it — one leaked connection pool per search.
+        async with AsyncClient(base_url=_BRAVE_URL, timeout=_TIMEOUT) as client:
+            response = await client.get(
+                path,
+                params=params,
+                headers={
+                    "X-Subscription-Token": key,
+                    "Accept": "application/json",
+                },
+            )
+    except HTTPError as e:
+        raise WebError(
+            f"Brave Search API did not answer {params.get('q')!r}: {e}"
+        ) from None
+    if response.status_code != 200:
+        try:
+            err = response.json().get("error", {})
+            detail = f"{err.get('code', 'UNKNOWN')}: {err.get('detail', '')}"
+        except ValueError:
+            detail = response.text[:200]
+        raise WebError(
+            f"Brave Search API {response.status_code} for {params.get('q')!r}"
+            f" — {detail}"
+        )
+    try:
+        return response.json()
+    except ValueError as e:
+        raise WebError(
+            f"Brave Search API answered {params.get('q')!r} with something"
+            f" that is not JSON: {e}"
+        ) from None
 
 
 
 async def _search(query: str, limit: int) -> WebSearchResult:
-    base = os.getenv("SEARXNG_URL", _SEARXNG_URL)
-    try:
-        # `async with`, unlike the MCP tool, which built an AsyncClient per
-        # call and never closed it — one leaked connection pool per search.
-        async with AsyncClient(base_url=base, timeout=_TIMEOUT) as client:
-            response = await client.get(
-                "/search", params={"q": query, "format": "json"}
-            )
-            response.raise_for_status()
-    except HTTPError as e:
-        raise WebError(f"SearXNG at {base} did not answer {query!r}: {e}") from None
-    try:
-        data = response.json()
-    except ValueError as e:
-        raise WebError(
-            f"SearXNG at {base} answered {query!r} with something that is not"
-            f" JSON: {e}"
-        ) from None
-
-    raw = data.get("results") or []
+    # count=20 is Brave's web-search maximum; asking for the max keeps
+    # .total/.truncated meaning what they meant under SearXNG (returned
+    # before the limit), and one query costs the same at any count.
+    data = await _brave_get("/web/search", {"q": query, "count": 20})
+    raw = (data.get("web") or {}).get("results") or []
+    q = data.get("query") or {}
+    altered = str(q.get("altered") or "")
     return WebSearchResult(
         query=query,
         # A slice, not `if i == limit - 1: break` — which returned EVERYTHING
@@ -256,27 +260,50 @@ async def _search(query: str, limit: int) -> WebSearchResult:
         hits=[
             WebHit(
                 url=str(h.get("url") or ""),
-                title=str(h.get("title") or ""),
-                content=str(h.get("content") or ""),
-                score=float(h.get("score") or 0.0),
-                engines=[str(e) for e in (h.get("engines") or [])],
-                published=str(h.get("publishedDate") or h.get("pubdate") or ""),
+                title=_plain(str(h.get("title") or "")),
+                content="\n".join(
+                    _plain(s)
+                    for s in [
+                        h.get("description") or "",
+                        *(h.get("extra_snippets") or []),
+                    ]
+                    if s
+                ),
+                published=str(h.get("page_age") or ""),
             )
             for h in raw[:limit]
         ],
         total=len(raw),
-        answers=[_answer(a) for a in (data.get("answers") or [])],
         infoboxes=[
             WebInfobox(
-                topic=str(ib.get("infobox") or ib.get("title") or ""),
-                url=str(ib.get("id") or _first_url(ib)),
-                content=str(ib.get("content") or ""),
+                topic=str(ib.get("title") or ""),
+                url=str(ib.get("url") or ""),
+                content=_plain(str(ib.get("description") or "")),
             )
-            for ib in (data.get("infoboxes") or [])
+            for ib in ((data.get("infobox") or {}).get("results") or [])
         ],
-        suggestions=[str(s) for s in (data.get("suggestions") or [])],
-        corrections=[str(c) for c in (data.get("corrections") or [])],
-        unresponsive=[_engine_down(e) for e in (data.get("unresponsive_engines") or [])],
+        suggestions=[str(s) for s in (q.get("related_queries") or [])],
+        corrections=[altered] if altered and altered != query else [],
+    )
+
+
+async def _context(query: str, max_tokens: int) -> WebContextResult:
+    data = await _brave_get(
+        "/llm/context",
+        {"q": query, "maximum_number_of_tokens": max_tokens},
+    )
+    generic = (data.get("grounding") or {}).get("generic") or []
+    return WebContextResult(
+        query=query,
+        hits=[
+            WebHit(
+                url=str(g.get("url") or ""),
+                title=str(g.get("title") or ""),
+                content="\n".join(str(s) for s in (g.get("snippets") or [])),
+            )
+            for g in generic
+        ],
+        sources=data.get("sources") or {},
     )
 
 
@@ -532,7 +559,11 @@ async def _close() -> BrowserClosed:
 
 
 class Web:
-    """Search the web, fetch a page from it, or render one in a browser.
+    """Search the web, ground a query, fetch a page, or render one in a browser.
+
+    search or context? search returns links to go read; context (Brave's
+    LLM-context endpoint) returns the reading itself — pre-extracted
+    passages per source under a token budget, no fetch round-trips.
 
     fetch or run? fetch is httpx: fast, no browser, right for anything
     server-rendered. run is chromium: slower, and the only way to get what
@@ -548,29 +579,55 @@ class Web:
     The model sees only what the cell PRINTS — ``print(r.text)`` after any
     method. ``.markdown`` is the WHOLE page: slice it rather than paginating,
     and gather several searches (``asyncio.gather(*[web.search(q) for q in
-    qs])``) rather than passing a list. Print ``.unresponsive`` too — engines
-    down looks exactly like a bad query if you don't.
+    qs])``) rather than passing a list. A degraded backend RAISES — WebError
+    names Brave's own error code — so thin results mean refine the query.
     """
 
     @staticmethod
     @subtool(tool="web", mode="search")
     async def search(target: str | None = None, limit: int | None = None) -> WebSearchResult:
-        """Search the web via SearXNG. Returns WebSearchResult (.hits, .urls,
-        .answers, .infoboxes, .suggestions, .corrections, .unresponsive,
-        .total, .truncated).
+        """Search the web via the Brave Search API. Returns WebSearchResult
+        (.hits, .urls, .infoboxes, .suggestions, .corrections, .total,
+        .truncated). Verified live: hits carry description + extra_snippets
+        as .content and page_age as .published.
 
         Args:
             target: the query. Required (a blank query is a caller bug).
-            limit: hits to keep (default 10).
+            limit: hits to keep (default 10; Brave returns at most 20).
 
         Raises:
-            WebError: missing/blank target, negative limit, or SearXNG
-                unreachable / non-200 / not JSON.
+            WebError: missing/blank target, negative limit, missing
+                BRAVE_API_KEY, or Brave non-200 — 429 QUOTA_LIMITED is the
+                month's credit gone, RATE_LIMITED is per-second backoff.
         """
         target = (target or "").strip()
         if not target:
             raise WebError("web.search requires target= a query to search for")
         return await _search(target, _cap(limit))
+
+    @staticmethod
+    @subtool(tool="web", mode="context")
+    async def context(target: str | None = None, max_tokens: int | None = None) -> WebContextResult:
+        """Ground a query via Brave's LLM-context endpoint: pre-extracted
+        passages per source URL, no fetch needed. Returns WebContextResult
+        (.hits with .content = joined snippets, .urls, .sources, .text).
+
+        Args:
+            target: the query. Required.
+            max_tokens: approximate total snippet budget (default 8192;
+                Brave's range is 1024-32768).
+
+        Raises:
+            WebError: missing/blank target, out-of-range max_tokens, missing
+                BRAVE_API_KEY, or Brave non-200 (same codes as search).
+        """
+        target = (target or "").strip()
+        if not target:
+            raise WebError("web.context requires target= a query")
+        tokens = 8192 if max_tokens is None else int(max_tokens)
+        if not 1024 <= tokens <= 32768:
+            raise WebError(f"max_tokens must be 1024-32768, got {tokens}")
+        return await _context(target, tokens)
 
     @staticmethod
     @subtool(tool="web", mode="fetch")

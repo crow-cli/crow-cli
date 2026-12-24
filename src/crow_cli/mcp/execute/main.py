@@ -262,13 +262,14 @@ async def execute(
                reset=True; later plain resets use the built-in prelude.
         python_path: Optional interpreter path for the new kernel. Honored
                only with reset=True; later plain resets use Crow's interpreter.
-        timeout: seconds to wait for the cell to finish (default 30). The cell
-               is NOT killed on timeout — IPython keeps running it — so a
-               long-running process returns a "(kernel busy: …)" notice and
-               its output stays collectable on a later call. Pass a larger
-               value, or None to wait indefinitely, for a cell you know runs
-               long: a blocking rlm() delegation (slow on a local model), a
-               build, a big query, a sleep.
+        timeout: seconds to wait for the cell to finish (default 30). On
+               timeout the cell is INTERRUPTED (Ctrl+C) — its output up to the
+               interrupt is returned with timed_out=true and the kernel is
+               free for the next call. Pass a larger value, or None to wait
+               indefinitely, for a cell you know runs long: a blocking rlm()
+               delegation (slow on a local model), a build, a big query, a
+               sleep. Only a cell that ignores the interrupt keeps the kernel
+               busy ("(kernel busy: …)").
 
     Returns:
         A JSON object: ``exit_code``, ``output`` (ANSI-stripped text),
@@ -374,7 +375,7 @@ async def execute(
             {
                 "exit_code": result.exit_code,
                 "output": result.text or "[no output]",
-                "timed_out": result.status == "busy",
+                "timed_out": result.status == "busy" or result.timed_out,
                 "raw_bytes_b64": base64.b64encode(result.raw).decode("ascii"),
             },
             ensure_ascii=False,

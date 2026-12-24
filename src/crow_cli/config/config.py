@@ -20,7 +20,6 @@ from pydantic import BaseModel, ValidationError
 from crow_cli.config.default import (
     COMPOSE_YAML,
     CONFIG_YAML,
-    SEARXNG_SETTINGS_YML,
     SYSTEM_PROMPT,
 )
 from crow_cli.agent.logger import setup_logger
@@ -48,7 +47,6 @@ _DEFAULT_FILES: dict[str, str] = {
     "config.yaml": CONFIG_YAML,
     "compose.yaml": COMPOSE_YAML,
     "prompts/system_prompt.jinja2": SYSTEM_PROMPT,
-    "searxng/settings.yml": SEARXNG_SETTINGS_YML,
 }
 
 
@@ -198,17 +196,41 @@ def build_sampling_params(
     return params
 
 
+def is_openrouter_provider(config: "Config", model_id: str) -> bool:
+    """True when the model's provider is OpenRouter.
+
+    Matched on the provider's ``type`` ("openrouter") or an openrouter.ai
+    ``base_url``. OpenRouter's own dialect wants the unified ``reasoning``
+    object in the body; the OpenAI-style top-level ``reasoning_effort`` alone
+    is not enough to turn reasoning on for every model it routes."""
+    model = next(
+        (m for m in config.llm.models.values() if m.model_id == model_id), None
+    )
+    if model is None:
+        return False
+    provider = config.llm.providers.get(model.provider_name)
+    if provider is None:
+        return False
+    if (provider.type or "").lower() == "openrouter":
+        return True
+    return "openrouter.ai" in (provider.base_url or "")
+
+
 def sampling_params_for(config: "Config", model_id: str) -> dict[str, Any]:
     """Per-model sampling rule for every LLM call (react loop AND compaction):
     the configured model's reasoning_effort XOR temperature (+ optional
     top_p / top_k / min_p / presence_penalty / repetition_penalty). Models
-    not in config get the defaults (temperature 0.6, no effort)."""
+    not in config get the defaults (temperature 0.6, no effort).
+
+    On OpenRouter a configured reasoning_effort also sends
+    ``reasoning: {"enabled": true}`` via extra_body — the unified field that
+    actually switches reasoning on there."""
     model = next(
         (m for m in config.llm.models.values() if m.model_id == model_id), None
     )
     if model is None:
         return {"temperature": 0.6}
-    return build_sampling_params(
+    params = build_sampling_params(
         model.reasoning_effort,
         model.temperature,
         top_p=model.top_p,
@@ -218,6 +240,12 @@ def sampling_params_for(config: "Config", model_id: str) -> dict[str, Any]:
         repetition_penalty=model.repetition_penalty,
         parallel_tool_calls=config.parallel_tool_calls,
     )
+    if model.reasoning_effort and is_openrouter_provider(config, model_id):
+        params["extra_body"] = {
+            **(params.get("extra_body") or {}),
+            "reasoning": {"enabled": True},
+        }
+    return params
 
 
 def max_compact_tokens_for(config: "Config", model_id: str) -> int:
