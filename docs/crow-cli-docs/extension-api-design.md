@@ -22,14 +22,14 @@ What it **drops or changes**:
 
 * **"Trusted workspaces"** has no referent in Crow. There is no workspace trust
   store and no repo-local config: Crow reads config only from
-  `~/.agents/crow/`. An extension is enabled by the person who launches the
-  agent (`--extension` / `--include-todo`), selecting an entry they declared
-  in that user-level `config.yaml`. A checkout cannot enable an adapter by
-  construction, without a trust system.
+  `~/.agents/crow/`. An extension is enabled by the user's own `config.yaml`
+  (runtime flags only override it for one launch); a checkout cannot enable an
+  adapter by construction, without a trust system.
 * **The Hermes bridge / Node sidecar.** Kata ships a native MCP server
-  (`kata mcp serve`, stdio or HTTP). The adapter is a Python module that talks
-  to it with `fastmcp.Client`. Nothing from `kata-plugin`'s Hermes plugin needs
-  to run in Crow.
+  (`kata mcp serve`, stdio or HTTP). The recommended adapter is a Python module
+  that talks to it with `fastmcp.Client`; nothing from `kata-plugin`'s Hermes
+  plugin needs to run in Crow. (Bridging to their sidecar stays possible behind
+  the same hooks; see "two providers" below.)
 * **"register a v2 `todo` tool."** Crow has no MCP-style tool registry in the
   agent; the only MCP tool is `execute`, and everything else the model calls is
   a *subtool* ambient in the execute kernel (`crow_cli/tools/__init__.py`).
@@ -44,7 +44,7 @@ What it **drops or changes**:
 
 ## Shape
 
-An **extension** is an importable Python module named in `config.yaml`:
+An **extension** is an importable Python module configured in `config.yaml`:
 
 ```yaml
 extensions:
@@ -53,20 +53,29 @@ extensions:
     settings: { ... }              # the extension's own free-form dict
 ```
 
-and enabled for a launch with `--extension <name>` on `crow-cli acp2`
-(repeatable). `--include-todo` is the preset alias that enables the built-in
-`kata` extension. Config only *declares* an extension (module + settings); the
-launch flag *enables* it. Absent the flag nothing is imported, and default
-startup needs neither Kata nor Node.
+Presence in `extensions:` is the switch: the extension is loaded by every
+`crow-cli acp2` that reads this config, and deleting the block turns it off.
+Nothing is imported when the block is absent, so default startup needs neither
+Kata nor Node.
 
-**Process scope.** Only the process launched with the flag loads the extension.
-`task` and `rlm` children are spawned by `agent_argv()`
-(`client2/subagent.py:292-347`) with no extension flag, so no child agent ever
-fires the extension's session hooks; a task child's identity reaches the
-adapter through the parent kernel's `task_bound` call, and an `rlm` fork is
-invisible in the child process too. `session_fork` fires only for forks made by
-a served client on the enabled process (`CrowAgentV2.fork_session`). A delegate
-that should carry its own adapter is a separate opt-in, not the default.
+Runtime flags only **override** the config for one launch, the way
+`--no-default-tool` overrides `mcpServers`:
+
+* `--no-extensions` - load none, even ones config enables;
+* `--extension NAME` / `--no-extension NAME` - force one on/off for this launch.
+
+There is no `--include-todo`: `todo` is a subtool the `kata` extension binds, so
+enabling the extension in config is the whole opt-in.
+
+**Process scope.** Config enables the extension for every `acp2` process that
+reads it, children included - so `agent_argv()` (`client2/subagent.py:100-127`)
+appends `--no-extensions` when it spawns a `task` or `rlm` child. That is the
+flag earning its place: one config, and the one launch that must be a plain
+agent overrides it. Children therefore never fire the extension's session
+hooks; a task child's identity reaches the adapter through the parent kernel's
+`task_bound` call, and an `rlm` fork is invisible in the child process too.
+`session_fork` fires only for forks made by a served client on the enabled
+process. A delegate that should carry its own adapter is a separate opt-in.
 
 Loading an extension yields two hook tables - plain dataclasses of optional
 async callables, no registry, no base classes - because Crow has two processes
@@ -206,6 +215,59 @@ The kernel reads no config; everything it acts on arrives per cell via `_meta`
 The extension's session context is what tells the model a `todo` subtool exists
 and what signature to call; subtools are not in any automatic LLM tool list.
 
+## Boundaries: what talks to what
+
+The extension API is **not** a wire protocol. It is in-process Python: crow
+calls functions on a loaded module, the module returns `Outcome` values. No
+TypeScript calls into crow and crow calls no TypeScript for it. The only wire
+boundaries are the ones an extension opens itself:
+
+```
+crow agent process (Python) ── Python callbacks ──> extension module (Python)
+crow kernel process (Python) ── Python callbacks ──> extension module (Python)
+
+kata extension, MCP path (ours):
+  extension module ── MCP = JSON-RPC 2.0 over stdio or Streamable HTTP ──>
+      kata mcp serve (Go) ──> kata daemon
+
+kata-plugin bridge path (theirs, if loaded instead):
+  extension module (Python) ── NDJSON lines over stdin/stdout ──>
+      node sidecar.mjs (TypeScript core: core/delegates.ts) ──> kata CLI ──> daemon
+```
+
+The two external protocols are different animals:
+
+* **MCP** is JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`) over a
+  stdio pipe or HTTP. `fastmcp.Client` speaks it; the extension uses
+  `kata_mcp.call("kata_claim", {...})`-style calls and gets structured results.
+* **The kata-plugin sidecar** (what Hermes uses, `plugins/hermes/client.py`) is
+  a custom newline-delimited JSON pipe, one request line in / one reply line
+  out: `{"id": 7, "type": "pre_llm_call", "data": {...}, "wait": 10, "cwd": ...}`
+  -> `{"id": 7, "value": ..., "error": ...}`. Not JSON-RPC, not HTTP. The
+  Python host spawns Node as a child; Node is the server of that pipe. Their
+  TypeScript core never calls Python - the host always calls in. (Their `pi`
+  plugin is TypeScript-in-TypeScript in-process and has no boundary at all.)
+
+So a kata-plugin "crow host adapter" (kata-plugin#451) would be a Python module
+in their repo - a sibling of `plugins/hermes/__init__.py` - that registers crow
+hooks and forwards them over that sidecar pipe. Our `crow_cli.ext.kata` is the
+same shape of module with Kata's MCP server on the other end instead of Node.
+
+**Why a hook table and not hardcoded `kata` calls.** The events exist no
+matter who supplies the plan logic: a session opened in a cwd, a fork, a
+compaction, a task wanting a reservation before spawn, a child session to bind,
+an attempt that ended. Crow's agent and kernel must call *something* at those
+points; the hook table and its types (`Outcome`, `SessionRef`, `TaskIntent`,
+`TaskBinding`) are that something, and they are what issue #4's PR 1 asks to
+define and test with a fake adapter. Making the provider a config-named module
+instead of `import crow_cli.ext.kata` inside `task_tool.py` buys three things
+for a few lines of loader: enable/disable without code edits, a fake adapter
+that can exercise every branch, and swapping providers (our MCP adapter now, a
+kata-plugin sidecar bridge later, or another plan system) without touching
+`agent2` or `task_tool`. It is not an external API: no protocol, no discovery,
+no process boundary - the extension is code running inside crow's processes
+under the user's config.
+
 ## Task records: delegation, attempt, outcome
 
 The issue's third ask is a data model change in `crow_cli/memory`, valuable on
@@ -261,16 +323,21 @@ model.
 reported/ack state) so the model can see a refused/accepted report without
 opening sqlite.
 
-## The Kata adapter (built-in, opt-in)
+## The Kata adapter: two providers behind one hook table
 
-`crow_cli/ext/kata.py`, selected by `--include-todo`:
+There are two ways to supply the plan logic; the hooks and task records are the
+same to the rest of crow either way.
+
+**Path A - crow talks to Kata over MCP (recommended).** A built-in
+`crow_cli/ext/kata.py`, enabled by the `extensions: kata:` block in config:
 
 - Opens `kata mcp serve` with `fastmcp.Client` (stdio by default; `settings`
-  may name an HTTP endpoint). The `--as` actor, workspace/project scope are
+  may name an HTTP endpoint). The `--as` actor and workspace/project scope are
   settings from config, not model arguments.
-- `todo` subtool: a small plan surface (show plan, create/edit/claim items)
-  over the few Kata MCP calls it needs; uses `@subtool(tool="todo")` so the
-  calls appear as ACP subtool rows under `execute`.
+- `todo` subtool: a small plan surface (show plan, create/edit/claim/comment
+  items) over the few Kata MCP calls it needs (`kata_show`, `kata_edit`,
+  `kata_comment`, `kata_claim`, ...); uses `@subtool(tool="todo")` so the calls
+  appear as ACP subtool rows under `execute`.
 - `AgentHooks`: associates `SessionRef` (workspace = cwd, stable wire id) with a
   Kata project/teammate; returns the plan/inbox context block at open, fork,
   and compaction.
@@ -282,6 +349,26 @@ opening sqlite.
   (`fastmcp generate-cli` against `kata mcp serve`), not the 39-124 tool MCP
   catalog: the model shells the CLI through `proc`, so the catalog never enters
   context.
+
+**Path B - bridge to kata-plugin's TypeScript core.** Write no mapping in
+Python: an extension module in kata-plugin's repo (a sibling of
+`plugins/hermes/__init__.py`, the `crow` host adapter of kata-plugin#451)
+registers crow's hooks and forwards each one as a sidecar request - the NDJSON
+pipe above - to `core/delegates.ts`, which keeps its existing policy: verdicts,
+claims, retries, close verification, attention. Crow's side is identical (same
+hooks, same task records); only the module behind the hooks differs. We never
+call a TS function from Python directly; we spawn their sidecar and send one
+line per hook.
+
+Recommendation: ship Path A. It removes Node and the Hermes bridge from the
+install, keeps actor/scope settings in crow's config, and uses Kata's supported
+protocol. Path B stays available at no extra cost because the hooks and task
+records are provider-neutral; a bridge extension drops in behind the same
+`extensions:` block later without touching `agent2` or `task_tool`. The price
+of Path A is owning the policy that `core/delegates.ts` implements today
+(claims, retries, evidence, close rules); the Python adapter starts with the
+small mapping - project by cwd, reserve via claim, bind on the item, report
+terminal status - and grows only where a workflow needs it.
 
 The adapter owns every mapping to Kata: project binding, teammate identity,
 claims, retries, evidence checks, closing. Crow owns process, transcript,
@@ -310,5 +397,5 @@ close is shown, not swallowed.
 2. `task_attempts` + delegation/attempt minting + `task_reserve/bound/release/
    check/report/reconcile` hooks in `task_tool.py`; `plan_item_id` argument;
    `task_read` attempt rows. Fake adapter end-to-end.
-3. `crow_cli/ext/kata.py` + `--include-todo`, `fastmcp.Client`, `todo` subtool,
-   generated CLI + app skill.
+3. `crow_cli/ext/kata.py` (selected by `extensions:` in config),
+   `fastmcp.Client`, `todo` subtool, generated CLI + app skill.
