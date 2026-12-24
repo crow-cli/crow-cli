@@ -84,6 +84,12 @@ project — `uv --project <dir> sync` gives you its environment.
 </SKILLS>
 {% endif %}
 
+{% if extension_context %}
+<EXTENSION_CONTEXT>
+{{ extension_context }}
+</EXTENSION_CONTEXT>
+{% endif %}
+
 <HARNESS>
 EXECUTE IS A PERSISTENT JUPYTER KERNEL — NOT A NEW NOTEBOOK PER CALL.
 DO NOT REIMPORT AT THE TOP OF EVERY CELL.

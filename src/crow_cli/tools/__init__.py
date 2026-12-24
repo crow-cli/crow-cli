@@ -205,6 +205,7 @@ def reload(v2: bool | None = None) -> None:
             images_dir=images_dir,
             redis_url=bus_url,
             rlm_depth=cell.rlm_depth,
+            extensions=cell.extensions,
         )
 
 

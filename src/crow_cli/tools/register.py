@@ -43,6 +43,10 @@ class CellContext:
     cell_seq: int | None = None
     agent_id: str | None = None
     rlm_depth: int = 0
+    #: Active extension payload off the _meta rail (name -> {module, settings}),
+    #: or None for a cell with no extensions. Carried on the cell so reload()
+    #: can re-apply it exactly as it re-applies the other identity fields.
+    extensions: dict[str, Any] | None = None
 
 
 _current_cell: ContextVar[CellContext | None] = ContextVar(
@@ -59,6 +63,7 @@ def begin_cell(
     images_dir: str | None = None,
     redis_url: str | None = None,
     rlm_depth: int = 0,
+    extensions: dict[str, Any] | None = None,
 ) -> None:
     """Set the identity for the cell about to run (execute's prologue).
 
@@ -75,18 +80,44 @@ def begin_cell(
     and the owner's backstop poll is the only wake; None means the caller
     said nothing and the previous value stands.
     """
-    global _images_dir, _redis_url
+    global _images_dir, _redis_url, _extensions
     if db_uri is not None:
         configure_sink(db_uri)
     if images_dir is not None:
         _images_dir = images_dir
     if redis_url is not None:
         _redis_url = redis_url
+    if extensions is not None:
+        _extensions = extensions
     if cell_seq is None:
         cell_seq = _ipython_execution_count()
     _current_cell.set(
-        CellContext(session_id, parent_tool_call_id, cell_seq, agent_id, rlm_depth)
+        CellContext(
+            session_id,
+            parent_tool_call_id,
+            cell_seq,
+            agent_id,
+            rlm_depth,
+            _extensions,
+        )
     )
+    # Bind the enabled extensions' subtools into the caller's namespace (the
+    # model's kernel globals) and load the KernelHooks the task subtool reads.
+    # Fail-open: an extension that cannot load must not cost the cell its
+    # identity, so the error is loud on stderr and the cell still runs.
+    try:
+        import sys as _sys
+
+        from crow_cli.ext.kernel import activate as _activate_extensions
+
+        _activate_extensions(_extensions, _sys._getframe(1).f_globals)
+    except Exception as _ext_e:  # noqa: BLE001 — the rail must not break cells
+        import sys as _sys
+
+        print(
+            f"crow prologue: extension activation failed: {_ext_e}",
+            file=_sys.stderr,
+        )
 
 
 def _ipython_execution_count() -> int | None:
@@ -129,6 +160,11 @@ _entries: list[SubtoolEntry] = []
 # Python use, tests).
 _sink_uri: str | None = None
 _sink_engine: Any = None
+
+# Active extension payload from the _meta rail; None means no extension was
+# configured for this session. Kept beside the other per-cell identity so
+# reload() can re-apply it.
+_extensions: dict[str, Any] | None = None
 
 # Image sink: vision tools store bytes in the session's ImageStore at call
 # time (content-addressed keys) and results/entries/rows hold refs. The

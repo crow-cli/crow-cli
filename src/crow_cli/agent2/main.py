@@ -89,6 +89,9 @@ async def agent_run(
     http: bool = False,
     host: str = "127.0.0.1",
     port: int = 2771,
+    no_extensions: bool = False,
+    extension: Optional[list[str]] = None,
+    no_extension: Optional[list[str]] = None,
 ) -> None:
     """Build the agent and serve it until the client lets go.
 
@@ -97,6 +100,12 @@ async def agent_run(
     if config is None:
         config = Config.load(config_dir=config_dir)
         config = apply_config_overrides(config, config_file)
+    if no_extensions:
+        config.no_extensions = True
+    if extension:
+        config.extensions_on = list(extension)
+    if no_extension:
+        config.extensions_off = list(no_extension)
     if debug:
         config.chunk_log = True
     if http:
@@ -134,6 +143,9 @@ def main(
     http: bool = False,
     host: str = "127.0.0.1",
     port: int = 2771,
+    no_extensions: bool = False,
+    extension: Optional[list[str]] = None,
+    no_extension: Optional[list[str]] = None,
 ) -> None:
     asyncio.run(
         agent_run(
@@ -145,6 +157,9 @@ def main(
             http=http,
             host=host,
             port=port,
+            no_extensions=no_extensions,
+            extension=extension,
+            no_extension=no_extension,
         )
     )
 
@@ -155,10 +170,16 @@ if __name__ == "__main__":
     parser.add_argument("--config-file", type=Path, default=None)
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--model", type=str, default=None)
+    parser.add_argument("--no-extensions", action="store_true")
+    parser.add_argument("--extension", action="append", default=None)
+    parser.add_argument("--no-extension", action="append", default=None)
     args = parser.parse_args()
     main(
         config_dir=args.config_dir,
         config_file=args.config_file,
         debug=args.debug,
         model=args.model,
+        no_extensions=args.no_extensions,
+        extension=args.extension,
+        no_extension=args.no_extension,
     )

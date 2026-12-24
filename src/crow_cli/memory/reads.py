@@ -15,6 +15,7 @@ from .models import (
     Prompt,
     SubtoolCall,
     Task,
+    TaskAttempt,
     TaskDelivery,
 )
 
@@ -182,6 +183,75 @@ def task_by_sub_session(engine, sub_session: str) -> Task | None:
             .order_by(Task.created_at.desc())
             .first()
         )
+
+
+def attempt_dict(row: TaskAttempt) -> dict:
+    """One attempt as a plain dict — rows detach on session close, and the
+    extension hooks cross a process boundary of plain data."""
+    return {
+        "task_id": row.task_id,
+        "attempt": row.attempt,
+        "delegation_id": row.delegation_id,
+        "plan_item_id": row.plan_item_id or "",
+        "sub_session": row.sub_session or "",
+        "prompt": row.prompt or "",
+        "status": row.status,
+        "result": row.result or "",
+        "started_at": row.started_at,
+        "finished_at": row.finished_at,
+        "reported_at": row.reported_at,
+        "report_note": row.report_note or "",
+    }
+
+
+def task_attempts(engine, task_id: str) -> list[TaskAttempt]:
+    """Every attempt of one task, oldest first."""
+    with Session(engine) as db:
+        return (
+            db.query(TaskAttempt)
+            .filter_by(task_id=task_id)
+            .order_by(TaskAttempt.attempt)
+            .all()
+        )
+
+
+def latest_task_attempt(engine, task_id: str) -> TaskAttempt | None:
+    with Session(engine) as db:
+        return (
+            db.query(TaskAttempt)
+            .filter_by(task_id=task_id)
+            .order_by(TaskAttempt.attempt.desc())
+            .first()
+        )
+
+
+def reconcile_attempts(engine, owner_session: str) -> tuple[list[dict], list[dict]]:
+    """One session's attempts worth reconciling at kernel attach.
+
+    ``open``: attempts still marked running — the kernel that launched them
+    was reset and the child died with it. ``unreported``: terminal attempts
+    whose ``task_report`` was never acknowledged (``reported_at`` is the
+    outbox watermark; NULL means pending).
+    """
+    with Session(engine) as db:
+        rows = (
+            db.query(TaskAttempt, Task)
+            .join(Task, Task.task_id == TaskAttempt.task_id)
+            .filter(Task.owner_session == owner_session)
+            .order_by(TaskAttempt.id)
+            .all()
+        )
+        open_: list[dict] = []
+        unreported: list[dict] = []
+        for attempt, task in rows:
+            entry = attempt_dict(attempt)
+            entry["owner_session"] = task.owner_session
+            entry["kind"] = task.kind
+            if attempt.status == "running":
+                open_.append(entry)
+            elif attempt.reported_at is None:
+                unreported.append(entry)
+        return open_, unreported
 
 
 def count_tasks(engine, owner_session: str | None = None) -> int:

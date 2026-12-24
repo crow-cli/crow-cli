@@ -787,6 +787,10 @@ class TaskResult(ToolResult):
     result: str = ""
     waited: bool = False
     poked: bool = False
+    #: Attempt rows (dicts) — populated by ``task_read`` with a ref, empty
+    #: everywhere else. Each carries delegation_id, plan_item_id, attempt
+    #: number, status, and the extension outbox watermark (reported_at).
+    attempts: list[dict] = field(default_factory=list)
 
     # A task is orchestration, and ACP has no kind for "something else is
     # working on your behalf" — the same call v1's tool_kind made for the
@@ -844,7 +848,23 @@ class TaskResult(ToolResult):
         body = self.result[:_TASK_WINDOW]
         more = self.chars - len(body)
         tail = f"\n… {more:,} more chars — result[{len(body)}:]" if more else ""
-        return f"{head}\n{body}{tail}"
+        rendered = f"{head}\n{body}{tail}"
+        return rendered + self._attempts_text()
+
+    def _attempts_text(self) -> str:
+        if not self.attempts:
+            return ""
+        lines = ["", "attempts:"]
+        for a in self.attempts:
+            bits = [f"#{a.get('attempt', '?')}", str(a.get("status", "?"))]
+            if a.get("plan_item_id"):
+                bits.append(f"item {a['plan_item_id']}")
+            if a.get("reported_at"):
+                bits.append("reported")
+            elif a.get("status") != "running":
+                bits.append("unreported")
+            lines.append("  " + " ".join(bits))
+        return "\n".join(lines)
 
 
 @dataclass

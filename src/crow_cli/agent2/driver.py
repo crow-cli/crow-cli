@@ -108,6 +108,10 @@ class DriverDeps:
     #: the model between turns, and the provider follows the model.
     make_llm: Callable[[AgentSession, Logger], Any]
     hooks: tuple[CommandHook, ...] = ()
+    #: Merged AgentHooks from the enabled extensions (None when none). Rides
+    #: into react.Deps so the compaction seam inside the loop can fire
+    #: session_compacted right after compaction.run returns.
+    agent_hooks: Any = None
     compactor: Any = None
     compact_system_prompt: Any = None
     chunk_log_dir: Optional[str] = None
@@ -347,6 +351,7 @@ class SessionDriver:
             on_compact=self._on_compact,
             chunk_log_dir=self.deps.chunk_log_dir,
             reconnect=self.deps.reconnect,
+            agent_hooks=self.deps.agent_hooks,
         )
         self._turn = asyncio.create_task(
             react(ctx, deps), name=f"crow-turn-{self.session_id}-{turn_id[:8]}"

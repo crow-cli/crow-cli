@@ -122,6 +122,10 @@ def agent_argv(
         args += ["--config-file", str(config_file)]
     if model:
         args += ["--model", model]
+    # Children are plain agents: config.yaml enables extensions for every acp2
+    # that reads it, and a task/rlm child must not run plan hooks of its own.
+    # Its identity reaches the adapter through the parent kernel's task_bound.
+    args.append("--no-extensions")
     if getattr(sys, "frozen", False):
         return [sys.executable, "acp2", *args]
     return [sys.executable, "-m", "crow_cli.agent2.main", *args]

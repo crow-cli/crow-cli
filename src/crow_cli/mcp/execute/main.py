@@ -65,10 +65,18 @@ _kernels: dict[str, CrowKernel] = {}
 def _kernel_context(
     ctx: Context,
 ) -> tuple[
-    str, str, Optional[str], Optional[str], Optional[str], Optional[str], str, int
+    str,
+    str,
+    Optional[str],
+    Optional[str],
+    Optional[str],
+    Optional[str],
+    str,
+    int,
+    Optional[dict],
 ]:
     """Return ``(key, cwd, session_id, parent_tcid, db_uri, images_dir,
-    redis_url, rlm_depth)`` from the caller-injected ``_meta``.
+    redis_url, rlm_depth, extensions)`` from the caller-injected ``_meta``.
 
     The agent injects these so the kernel is keyed per session and starts in
     the session's working directory. The Context parameter is filtered out of
@@ -85,7 +93,9 @@ def _kernel_context(
     in-cell task publishes on after it commits a delivery, so the owner wakes
     now instead of at its next backstop poll; "" is the bus being off.
     ``rlm_depth`` is how many delegations deep the calling session is, so an
-    in-cell rlm can enforce its budget.
+    in-cell rlm can enforce its budget. ``extensions`` is the active extension
+    block (name -> {module, settings}) the kernel binds as subtools and loads
+    KernelHooks from; None means none are configured.
     """
     meta = ctx.request_context.meta if ctx.request_context else None
     cwd = meta_get(meta, "cwd") or os.getcwd()
@@ -95,6 +105,9 @@ def _kernel_context(
     images_dir = meta_get(meta, "images_dir")
     bus = meta_get(meta, "redis_url")
     depth = meta_get(meta, "rlm_depth")
+    extensions = meta_get(meta, "extensions")
+    if not isinstance(extensions, dict):
+        extensions = None
     if rail_unread(meta, session_id):
         logger.warning(
             "execute got a _meta it could not read (%s) — kernels fall back to "
@@ -110,6 +123,7 @@ def _kernel_context(
         images_dir,
         bus or "",
         depth if isinstance(depth, int) and depth > 0 else 0,
+        extensions,
     )
 
 
@@ -150,6 +164,7 @@ def _prologue(
     images_dir: Optional[str],
     redis_url: str = "",
     rlm_depth: int = 0,
+    extensions: Optional[dict] = None,
 ) -> str:
     """Identity injection prepended to every non-empty cell: stamps the
     subtool register before the model's code runs. Fail-open — a broken
@@ -161,7 +176,7 @@ def _prologue(
         f"    _crow_begin(session_id={session_id!r},"
         f" parent_tool_call_id={parent_tcid!r}, db_uri={db_uri!r},"
         f" images_dir={images_dir!r}, redis_url={redis_url!r},"
-        f" rlm_depth={rlm_depth!r})\n"
+        f" rlm_depth={rlm_depth!r}, extensions={extensions!r})\n"
         "except Exception as _crow_e:\n"
         "    import sys as _crow_sys\n"
         "    print(f'crow prologue: {_crow_e}', file=_crow_sys.stderr)\n"
@@ -299,6 +314,7 @@ async def execute(
             images_dir,
             redis_url,
             rlm_depth,
+            extensions,
         ) = _kernel_context(ctx)
 
         # The caller's signal joins the model's argument here, before anything
@@ -354,7 +370,13 @@ async def execute(
         if code.strip():
             code = (
                 _prologue(
-                    session_id, parent_tcid, db_uri, images_dir, redis_url, rlm_depth
+                    session_id,
+                    parent_tcid,
+                    db_uri,
+                    images_dir,
+                    redis_url,
+                    rlm_depth,
+                    extensions,
                 )
                 + code
             )

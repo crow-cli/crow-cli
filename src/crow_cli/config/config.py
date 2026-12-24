@@ -23,6 +23,7 @@ from crow_cli.config.default import (
     SYSTEM_PROMPT,
 )
 from crow_cli.agent.logger import setup_logger
+from crow_cli.ext import ExtensionConfig
 
 ENV_PATTERN = re.compile(r"\$\{([^}]+)\}")
 
@@ -450,6 +451,52 @@ class Config:
     #: rather than by prompt — a conductor whose only arm is the MCP server its
     #: client handed it cannot reach for ``execute`` and go off script.
     no_default_tool: bool = False
+    #: ``extensions:`` entries from config.yaml. Presence enables an extension
+    #: unless its own ``enabled: false`` says otherwise.
+    extensions: dict[str, ExtensionConfig] = field(default_factory=dict)
+    #: Runtime overrides (the flags), never persisted: ``--no-extensions``
+    #: clears the whole table for this launch; ``--extension`` / ``--no-extension``
+    #: force one entry on/off.
+    no_extensions: bool = False
+    extensions_on: list[str] = field(default_factory=list)
+    extensions_off: list[str] = field(default_factory=list)
+
+    def active_extensions(self) -> dict[str, ExtensionConfig]:
+        """The extensions enabled for THIS launch, after flag overrides.
+
+        Precedence: ``no_extensions`` (all off) > ``extensions_off`` >
+        ``extensions_on`` > the entry's own ``enabled`` flag. A flag naming an
+        extension that is not declared in config is refused rather than
+        ignored — a typo that silently loads nothing looks exactly like a
+        working extension that does nothing.
+        """
+        if self.no_extensions:
+            return {}
+        unknown = [
+            n
+            for n in (*self.extensions_on, *self.extensions_off)
+            if n not in self.extensions
+        ]
+        if unknown:
+            raise ValueError(
+                f"unknown extension(s) {sorted(set(unknown))} — declared in "
+                f"config.yaml extensions: {sorted(self.extensions)}"
+            )
+        active: dict[str, ExtensionConfig] = {}
+        for name, cfg in self.extensions.items():
+            if name in self.extensions_off:
+                continue
+            enabled = name in self.extensions_on or cfg.enabled
+            if enabled:
+                active[name] = cfg
+        return active
+
+    def extension_payload(self) -> dict[str, dict[str, Any]]:
+        """The active extensions as they ride ``_meta`` into the kernel."""
+        return {
+            name: {"module": cfg.module, "settings": dict(cfg.settings)}
+            for name, cfg in self.active_extensions().items()
+        }
 
     @property
     def log_path(self) -> str:
@@ -609,6 +656,7 @@ class Config:
                 f"redis://localhost:{os.getenv('REDIS_PORT', '6379')}/0"
             )
         goal = parse_goal_config(resolve_env_vars(parsed.get("goal"), missing_vars))
+        extensions = parse_extensions(resolve_env_vars(parsed.get("extensions"), missing_vars))
         system_prompt_path = None
         if "system_prompt_path" in parsed:
             system_prompt_path = Path(os.path.expanduser(parsed["system_prompt_path"]))
@@ -623,10 +671,39 @@ class Config:
             image_store=image_store,
             redis_url=redis_url,
             goal=goal,
+            extensions=extensions,
             system_prompt_path=system_prompt_path,
             parallel_tool_calls=parallel_tool_calls,
             **overrides,
         )
+
+
+def parse_extensions(raw: Any) -> dict[str, ExtensionConfig]:
+    """The ``extensions:`` block: name -> {module, settings, enabled}.
+
+    Each entry must name an importable module. ``settings`` is free-form and
+    handed to the module's factories verbatim; ``enabled: false`` declares an
+    extension without switching it on, so ``--extension NAME`` has something to
+    turn on.
+    """
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"config.yaml: 'extensions' must be a mapping, got {raw!r}")
+    out: dict[str, ExtensionConfig] = {}
+    for name, data in raw.items():
+        if not isinstance(data, dict) or not data.get("module"):
+            raise ValueError(
+                f"config.yaml: extensions.{name} must be a mapping with a "
+                f"module: path, got {data!r}"
+            )
+        out[str(name)] = ExtensionConfig(
+            name=str(name),
+            module=str(data["module"]),
+            settings=dict(data.get("settings") or {}),
+            enabled=bool(data.get("enabled", True)),
+        )
+    return out
 
 
 def apply_config_overrides(config: "Config", config_file: Path | None) -> "Config":
@@ -654,6 +731,10 @@ def apply_config_overrides(config: "Config", config_file: Path | None) -> "Confi
         config.chunk_log = bool(overrides["chunk_log"])
     if "no_default_tool" in overrides:
         config.no_default_tool = bool(overrides["no_default_tool"])
+    if "extensions" in overrides:
+        config.extensions = parse_extensions(
+            resolve_env_vars(overrides["extensions"])
+        )
     if "mcpServers" in overrides:
         config.mcp_servers = overrides["mcpServers"]
     if "agent_servers" in overrides:

@@ -164,6 +164,21 @@ def run_agent2(
         help="Do not merge config.yaml's mcpServers into sessions: the session's "
         "tools are exactly the ones the client sent in session/new",
     ),
+    no_extensions: bool = typer.Option(
+        False,
+        "--no-extensions",
+        help="Load no extensions, even the ones config.yaml enables",
+    ),
+    extension: list[str] = typer.Option(
+        [],
+        "--extension",
+        help="Force an extension on for this launch (repeatable)",
+    ),
+    no_extension: list[str] = typer.Option(
+        [],
+        "--no-extension",
+        help="Force an extension off for this launch (repeatable)",
+    ),
     http: bool = typer.Option(
         False,
         "--http",
@@ -219,6 +234,13 @@ def run_agent2(
 
     if no_default_tool:
         config.no_default_tool = True
+
+    if no_extensions:
+        config.no_extensions = True
+    if extension:
+        config.extensions_on = list(extension)
+    if no_extension:
+        config.extensions_off = list(no_extension)
 
     agent2_main(config=config, model=model, http=http, host=host, port=port)
 
