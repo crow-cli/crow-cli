@@ -46,18 +46,7 @@ a = Analysis(
         # Windows, where pywinpty is installed (a platform-marked dependency).
         *(['winpty'] if sys.platform == 'win32' else []),
         'crow_cli.agent_runner',
-        # Lazy (PEP 562) facades resolve through importlib at runtime —
-        # invisible to static analysis, so pin them here.
-        'crow_cli.mcp.server.app',
-        'crow_cli.mcp.server.main',
-        'crow_cli.mcp.memory.main',
         'crow_cli.mcp.execute.main',
-        'crow_cli.mcp.editor.main',
-        'crow_cli.mcp.read.main',
-        'crow_cli.mcp.terminal',
-        'crow_cli.mcp.web_fetch',
-        'crow_cli.mcp.web_search',
-        'crow_cli.mcp.write.main',
         # --- ACP v2 -------------------------------------------------------
         # `crow-cli acp2` reaches agent2 through a function-level import, and
         # agent2 reaches its own submodules normally, so modulegraph would
@@ -85,15 +74,6 @@ a = Analysis(
         'crow_cli.wake',
         'crow_cli.timers',
         'acp.experimental.v2',
-        # mcp2's registry maps a tool name to the module whose IMPORT
-        # registers it, and register_tools() does the importing by string —
-        # invisible to static analysis, exactly like the PEP 562 facades.
-        'crow_cli.mcp2',
-        'crow_cli.mcp2.main',
-        'crow_cli.mcp2.server',
-        'crow_cli.mcp2.execute',
-        'crow_cli.mcp2.execute.main',
-        'crow_cli.mcp2.execute.kernel',
         # The _LAZY_V2 subtools, resolved through importlib by
         # crow_cli.tools.reload(v2=True) inside the kernel.
         *collect_submodules('crow_cli.tools'),

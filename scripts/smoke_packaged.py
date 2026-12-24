@@ -58,6 +58,9 @@ async def main():
             result = await send(request(3, 'tools/call', {'name': 'execute', 'arguments': {'code': 'print(2 + 2); print(callable(fs))', 'timeout': 30}}))
             payload = json.loads(result['structuredContent']['result'])
             assert payload['exit_code'] == 0 and payload['output'].strip() == '4\nTrue', payload
+            result = await send(request(4, 'tools/call', {'name': 'execute', 'arguments': {'code': 'import sys; print(sys.executable)', 'reset': True, 'python_path': sys.executable, 'timeout': 30}}))
+            payload = json.loads(result['structuredContent']['result'])
+            assert payload['exit_code'] == 0 and Path(payload['output'].strip()).resolve() == Path(sys.executable).resolve(), payload
 
         async def acp(send, version):
             info = {'name': 'smoke', 'version': '1'}
