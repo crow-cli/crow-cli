@@ -51,15 +51,19 @@ _DEFAULT_FILES: dict[str, str] = {
 
 
 def _write_defaults_if_missing(config_dir: Path) -> None:
-    """Write default config files to disk only if they don't already exist."""
+    """Write default config files to disk only if they don't already exist.
+
+    A first launch that died mid-write leaves a 0-byte file (write_text
+    truncates before encoding), so treat those as missing and heal them.
+    """
     config_dir.mkdir(parents=True, exist_ok=True)
     (config_dir / "logs").mkdir(exist_ok=True)
 
     for rel_path, content in _DEFAULT_FILES.items():
         target = config_dir / rel_path
-        if not target.exists():
+        if not target.exists() or target.stat().st_size == 0:
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content)
+            target.write_text(content, encoding="utf-8")
 
 
 def resolve_env_vars(value: Any, missing: set[str] | None = None) -> Any:
@@ -461,8 +465,10 @@ class Config:
         target_dir = get_default_config_dir(config_dir)
         _logger = setup_logger(target_dir / "logs" / "crow-cli.log")
 
-        # Write defaults if nothing exists yet
-        if not (target_dir / "config.yaml").exists():
+        # Write defaults if nothing exists yet (an empty config.yaml is a
+        # first launch that died mid-write — rewrite it)
+        config_file = target_dir / "config.yaml"
+        if not config_file.exists() or config_file.stat().st_size == 0:
             _write_defaults_if_missing(target_dir)
 
         # Load .env
@@ -473,7 +479,6 @@ class Config:
 
 
         # If no config.yaml, return a bare Config
-        config_file = target_dir / "config.yaml"
         if not config_file.exists():
             _logger.info("No config.yaml found, returning bare Config")
             return cls(
@@ -481,7 +486,7 @@ class Config:
                 db_uri=f"sqlite:///{DEFAULT_CONFIG_DIR / 'crow.db'}",
             )
 
-        with open(config_file) as f:
+        with open(config_file, encoding="utf-8") as f:
             raw = yaml.safe_load(f) or {}
 
         # Sampling is per-model now (see LLModel) — a leftover global would be
@@ -629,7 +634,7 @@ def apply_config_overrides(config: "Config", config_file: Path | None) -> "Confi
     mechanism). Missing keys leave the loaded config untouched."""
     if not config_file or not config_file.exists():
         return config
-    with open(config_file) as f:
+    with open(config_file, encoding="utf-8") as f:
         overrides = yaml.safe_load(f) or {}
     if "system_prompt_path" in overrides:
         config.system_prompt_path = Path(os.path.expanduser(overrides["system_prompt_path"]))
