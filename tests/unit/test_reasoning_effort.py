@@ -292,6 +292,64 @@ def test_sampling_params_for_forwards_optional_params():
     }
 
 
+def test_sampling_params_for_openrouter_adds_reasoning_enabled():
+    # OpenRouter wants the unified `reasoning` object in the body; the
+    # OpenAI-style reasoning_effort alone does not switch reasoning on there.
+    cfg = Config(
+        config_dir=Path("/tmp/crow-sampling-test"),
+        llm=LLMConfig(
+            providers={
+                "openrouter": LLMProvider(
+                    name="openrouter", base_url="https://openrouter.ai/api/v1"
+                )
+            },
+            models={
+                "or": LLModel(
+                    name="or",
+                    provider_name="openrouter",
+                    model_id="deepseek/deepseek-v4.1-flash-1214",
+                    reasoning_effort="max",
+                )
+            },
+        ),
+    )
+    assert sampling_params_for(cfg, "deepseek/deepseek-v4.1-flash-1214") == {
+        "reasoning_effort": "max",
+        "parallel_tool_calls": False,
+        "extra_body": {"reasoning": {"enabled": True}},
+    }
+
+
+def test_sampling_params_for_non_openrouter_gets_no_reasoning_object():
+    # Every other provider keeps the plain OpenAI-shaped request.
+    cfg = _config_with(
+        LLModel(name="r", provider_name="p", model_id="r-id", reasoning_effort="high")
+    )
+    assert "extra_body" not in sampling_params_for(cfg, "r-id")
+
+
+def test_sampling_params_for_openrouter_without_effort_sends_no_reasoning_object():
+    cfg = Config(
+        config_dir=Path("/tmp/crow-sampling-test"),
+        llm=LLMConfig(
+            providers={
+                "openrouter": LLMProvider(
+                    name="openrouter", base_url="https://openrouter.ai/api/v1"
+                )
+            },
+            models={
+                "or": LLModel(
+                    name="or", provider_name="openrouter", model_id="or-id"
+                )
+            },
+        ),
+    )
+    assert sampling_params_for(cfg, "or-id") == {
+        "temperature": 0.6,
+        "parallel_tool_calls": False,
+    }
+
+
 def test_sampling_params_for_reasoning_model_drops_optional_params():
     cfg = _config_with(
         LLModel(

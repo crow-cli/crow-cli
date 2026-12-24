@@ -77,7 +77,7 @@ def remotes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
 def quiet_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep yes-mode provider sniffing off the real environment."""
     for key in list(os.environ):
-        if key.startswith("LLM_") or key.startswith(("YES_INSTALL_", "RUSTFS_", "SEARXNG_")):
+        if key.startswith("LLM_") or key.startswith(("YES_INSTALL_", "RUSTFS_")):
             monkeypatch.delenv(key, raising=False)
 
 

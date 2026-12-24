@@ -20,7 +20,6 @@ from pydantic import BaseModel, ValidationError
 from crow_cli.config.default import (
     COMPOSE_YAML,
     CONFIG_YAML,
-    SEARXNG_SETTINGS_YML,
     SYSTEM_PROMPT,
 )
 from crow_cli.agent.logger import setup_logger
@@ -48,20 +47,23 @@ _DEFAULT_FILES: dict[str, str] = {
     "config.yaml": CONFIG_YAML,
     "compose.yaml": COMPOSE_YAML,
     "prompts/system_prompt.jinja2": SYSTEM_PROMPT,
-    "searxng/settings.yml": SEARXNG_SETTINGS_YML,
 }
 
 
 def _write_defaults_if_missing(config_dir: Path) -> None:
-    """Write default config files to disk only if they don't already exist."""
+    """Write default config files to disk only if they don't already exist.
+
+    A first launch that died mid-write leaves a 0-byte file (write_text
+    truncates before encoding), so treat those as missing and heal them.
+    """
     config_dir.mkdir(parents=True, exist_ok=True)
     (config_dir / "logs").mkdir(exist_ok=True)
 
     for rel_path, content in _DEFAULT_FILES.items():
         target = config_dir / rel_path
-        if not target.exists():
+        if not target.exists() or target.stat().st_size == 0:
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content)
+            target.write_text(content, encoding="utf-8")
 
 
 def resolve_env_vars(value: Any, missing: set[str] | None = None) -> Any:
@@ -198,17 +200,41 @@ def build_sampling_params(
     return params
 
 
+def is_openrouter_provider(config: "Config", model_id: str) -> bool:
+    """True when the model's provider is OpenRouter.
+
+    Matched on the provider's ``type`` ("openrouter") or an openrouter.ai
+    ``base_url``. OpenRouter's own dialect wants the unified ``reasoning``
+    object in the body; the OpenAI-style top-level ``reasoning_effort`` alone
+    is not enough to turn reasoning on for every model it routes."""
+    model = next(
+        (m for m in config.llm.models.values() if m.model_id == model_id), None
+    )
+    if model is None:
+        return False
+    provider = config.llm.providers.get(model.provider_name)
+    if provider is None:
+        return False
+    if (provider.type or "").lower() == "openrouter":
+        return True
+    return "openrouter.ai" in (provider.base_url or "")
+
+
 def sampling_params_for(config: "Config", model_id: str) -> dict[str, Any]:
     """Per-model sampling rule for every LLM call (react loop AND compaction):
     the configured model's reasoning_effort XOR temperature (+ optional
     top_p / top_k / min_p / presence_penalty / repetition_penalty). Models
-    not in config get the defaults (temperature 0.6, no effort)."""
+    not in config get the defaults (temperature 0.6, no effort).
+
+    On OpenRouter a configured reasoning_effort also sends
+    ``reasoning: {"enabled": true}`` via extra_body — the unified field that
+    actually switches reasoning on there."""
     model = next(
         (m for m in config.llm.models.values() if m.model_id == model_id), None
     )
     if model is None:
         return {"temperature": 0.6}
-    return build_sampling_params(
+    params = build_sampling_params(
         model.reasoning_effort,
         model.temperature,
         top_p=model.top_p,
@@ -218,6 +244,12 @@ def sampling_params_for(config: "Config", model_id: str) -> dict[str, Any]:
         repetition_penalty=model.repetition_penalty,
         parallel_tool_calls=config.parallel_tool_calls,
     )
+    if model.reasoning_effort and is_openrouter_provider(config, model_id):
+        params["extra_body"] = {
+            **(params.get("extra_body") or {}),
+            "reasoning": {"enabled": True},
+        }
+    return params
 
 
 def max_compact_tokens_for(config: "Config", model_id: str) -> int:
@@ -433,8 +465,10 @@ class Config:
         target_dir = get_default_config_dir(config_dir)
         _logger = setup_logger(target_dir / "logs" / "crow-cli.log")
 
-        # Write defaults if nothing exists yet
-        if not (target_dir / "config.yaml").exists():
+        # Write defaults if nothing exists yet (an empty config.yaml is a
+        # first launch that died mid-write — rewrite it)
+        config_file = target_dir / "config.yaml"
+        if not config_file.exists() or config_file.stat().st_size == 0:
             _write_defaults_if_missing(target_dir)
 
         # Load .env
@@ -445,7 +479,6 @@ class Config:
 
 
         # If no config.yaml, return a bare Config
-        config_file = target_dir / "config.yaml"
         if not config_file.exists():
             _logger.info("No config.yaml found, returning bare Config")
             return cls(
@@ -453,7 +486,7 @@ class Config:
                 db_uri=f"sqlite:///{DEFAULT_CONFIG_DIR / 'crow.db'}",
             )
 
-        with open(config_file) as f:
+        with open(config_file, encoding="utf-8") as f:
             raw = yaml.safe_load(f) or {}
 
         # Sampling is per-model now (see LLModel) — a leftover global would be
@@ -601,7 +634,7 @@ def apply_config_overrides(config: "Config", config_file: Path | None) -> "Confi
     mechanism). Missing keys leave the loaded config untouched."""
     if not config_file or not config_file.exists():
         return config
-    with open(config_file) as f:
+    with open(config_file, encoding="utf-8") as f:
         overrides = yaml.safe_load(f) or {}
     if "system_prompt_path" in overrides:
         config.system_prompt_path = Path(os.path.expanduser(overrides["system_prompt_path"]))

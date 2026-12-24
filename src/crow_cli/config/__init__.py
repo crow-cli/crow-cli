@@ -2,7 +2,7 @@
 
 Config/load/defaults/overrides live here (moved out of crow_cli/agent:
 everybody's using it — agent, CLI client, MCP server, tests). The default
-file templates (config.yaml, compose.yaml, system prompt, searxng) live in
+file templates (config.yaml, compose.yaml, system prompt) live in
 crow_cli.config.default.
 """
 
@@ -25,6 +25,7 @@ from crow_cli.config.config import (
     apply_config_overrides,
     build_sampling_params,
     get_default_config_dir,
+    is_openrouter_provider,
     max_compact_tokens_for,
     parse_goal_config,
     parse_model_number,
@@ -53,6 +54,7 @@ __all__ = [
     "apply_config_overrides",
     "build_sampling_params",
     "get_default_config_dir",
+    "is_openrouter_provider",
     "max_compact_tokens_for",
     "parse_goal_config",
     "parse_model_number",

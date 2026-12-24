@@ -1,5 +1,8 @@
 """Config parsing + wiring: memory db location, skills_dir, prompt path."""
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -7,6 +10,7 @@ import yaml
 
 from crow_cli.config import SKILLS_DIR, Config
 from crow_cli.config import config as config_module
+from crow_cli.config.default import CONFIG_YAML, SYSTEM_PROMPT
 from crow_cli.agent.memory import MemoryClient
 
 
@@ -155,3 +159,60 @@ def test_an_unset_env_var_in_redis_url_also_turns_it_off(test_config_dir, monkey
     monkeypatch.setenv("REDIS_PORT", "6390")
     _add_keys(test_config_dir, redis_url="${CROW_REDIS_URL}")
     assert Config.load(test_config_dir).redis_url == ""
+
+
+def _run_in_ascii_locale(code, config_dir):
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("LLM_", "YES_INSTALL_", "RUSTFS_", "SEARXNG_", "POSTGRES_"))}
+    # Rich prints Unicode, so this checks file encoding rather than console encoding.
+    env.update(LC_ALL="C", PYTHONCOERCECLOCALE="0", PYTHONUTF8="0", PYTHONIOENCODING="utf-8")
+    return subprocess.run(
+        [sys.executable, "-c", code, str(config_dir)],
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=120,
+    )
+
+
+def _assert_defaults_in_ascii_locale(tmp_path, code):
+    result = _run_in_ascii_locale(code, tmp_path / "config")
+    assert result.returncode == 0, result.stderr
+    prompt = (tmp_path / "config" / "prompts" / "system_prompt.jinja2").read_text(encoding="utf-8")
+    assert prompt == SYSTEM_PROMPT
+
+
+def test_first_run_writes_defaults_in_ascii_locale(tmp_path):
+    code = "from pathlib import Path; from crow_cli.config import Config; import sys; Config.load(Path(sys.argv[1]))"
+    _assert_defaults_in_ascii_locale(tmp_path, code)
+
+
+def test_init_writes_defaults_in_ascii_locale(tmp_path):
+    code = "import sys; from pathlib import Path; from crow_cli.cli.init_cmd import run_init; run_init(Path(sys.argv[1]), yes=True, source=False)"
+    _assert_defaults_in_ascii_locale(tmp_path, code)
+
+
+def test_custom_system_prompt_with_non_ascii_loads_in_ascii_locale(tmp_path):
+    config_dir = tmp_path / "config"
+    (config_dir / "prompts").mkdir(parents=True)
+    prompt_file = config_dir / "prompts" / "system_prompt.jinja2"
+    prompt_file.write_text("Café — prompt → ok", encoding="utf-8")
+    (config_dir / "config.yaml").write_text(f"system_prompt_path: {prompt_file}\n", encoding="utf-8")
+    code = (
+        "import sys; from pathlib import Path;"
+        "from crow_cli.config import Config;"
+        "from crow_cli.agent.prompt import default_system_prompt;"
+        "print(default_system_prompt(Config.load(Path(sys.argv[1])), '.').template)"
+    )
+    result = _run_in_ascii_locale(code, config_dir)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "Café — prompt → ok"
+
+
+def test_config_load_heals_files_left_empty_by_a_failed_write(tmp_path):
+    config_dir = tmp_path / "config"
+    (config_dir / "prompts").mkdir(parents=True)
+    (config_dir / "config.yaml").write_bytes(b"")
+    (config_dir / "prompts" / "system_prompt.jinja2").write_bytes(b"")
+    Config.load(config_dir)
+    assert (config_dir / "config.yaml").read_text(encoding="utf-8") == CONFIG_YAML
+    assert (config_dir / "prompts" / "system_prompt.jinja2").read_text(encoding="utf-8") == SYSTEM_PROMPT

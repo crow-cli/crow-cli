@@ -88,7 +88,7 @@ def context_fetcher(uri: str, logger: Logger) -> str:
         # pull out everything before the #L
         file_uri = uri.split("#L")[0]
         file_path = uri_to_path(file_uri)
-        with open(file_path, "r") as f:
+        with open(file_path, "r", encoding="utf-8") as f:
             content = f.read()
         split_content = number_lines(content)
         start = res["start"]
@@ -103,7 +103,7 @@ def context_fetcher(uri: str, logger: Logger) -> str:
             content = split_content
     else:  # no line numbers, read whole file
         file_path = uri_to_path(uri)
-        with open(file_path, "r") as f:
+        with open(file_path, "r", encoding="utf-8") as f:
             content = f.read()
         content = number_lines(content)
 
@@ -284,8 +284,8 @@ def get_skills(roots: Path | Iterable[Path]) -> list[dict]:
             if not skill_md.is_file():
                 continue
             try:
-                text = skill_md.read_text()
-            except OSError:
+                text = skill_md.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
                 continue
             meta = _parse_frontmatter(text)
             if not meta:
@@ -328,9 +328,9 @@ def build_agents_context(cwd: str) -> dict[str, list[dict]]:
 
     def read_lines(path: Path, limit: int) -> list[str]:
         try:
-            with open(path, "r") as f:
+            with open(path, "r", encoding="utf-8") as f:
                 return list(itertools.islice(f, limit))
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             return []
 
     full: list[dict] = []
@@ -443,7 +443,7 @@ def default_system_prompt(
     """
     cwd = os.path.abspath(cwd)
     template = (
-        config.system_prompt_path.read_text()
+        config.system_prompt_path.read_text(encoding="utf-8")
         if config.system_prompt_path
         else config.system_prompt
     )

@@ -99,12 +99,13 @@ async def test_configless_request_has_no_progress_flag():
 # ---------------------------------------------------------------------------
 
 
-def mk_chunk(content=None, reasoning=None, progress=None, tool_name=None):
+def mk_chunk(content=None, reasoning=None, progress=None, tool_name=None,
+             reasoning_field="reasoning_content"):
     delta = {}
     if content is not None:
         delta["content"] = content
     if reasoning is not None:
-        delta["reasoning_content"] = reasoning
+        delta[reasoning_field] = reasoning
     if tool_name is not None:
         delta["tool_calls"] = [{"index": 0, "id": "t1", "type": "function",
                                 "function": {"name": tool_name, "arguments": "{}"}}]
@@ -178,6 +179,16 @@ async def test_first_tool_call_token_also_ends_prefill():
 
     await stream(async_iter(chunks), StreamState(), on_prefill=on_prefill)
     assert calls[-1]["done"] is True
+
+
+async def test_openrouter_reasoning_field_is_thinking():
+    # OpenRouter names the thinking stream `reasoning` (not reasoning_content);
+    # it must land in the thinking channel, not vanish.
+    chunks = [mk_chunk(reasoning="hmm", reasoning_field="reasoning"),
+              mk_chunk(content="4")]
+    completion = await stream(async_iter(chunks), StreamState())
+    assert completion.thinking == "hmm"
+    assert completion.content == "4"
 
 
 async def test_reasoning_token_ends_prefill():

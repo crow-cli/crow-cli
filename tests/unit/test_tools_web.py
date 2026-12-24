@@ -1,12 +1,14 @@
-"""web — search/fetch, Python-shaped: real result objects, WebError raised on
-failure, register + write-through like every subtool.
+"""web — search/context/fetch, Python-shaped: real result objects, WebError
+raised on failure, register + write-through like every subtool.
 
 No mocks and no internet. A local ThreadingHTTPServer stands in for BOTH the
-web (fetch routes) and SearXNG (a /search route serving canned JSON in the
-exact shape the real one returns, captured live) — so the real httpx client,
-the real streaming cap, the real readability/markdownify extraction and the
-real error paths all run, hermetically. SEARXNG_URL is read at call time, so
-pointing it at the fixture is the whole trick.
+web (fetch routes) and the Brave Search API (/web/search and /llm/context
+routes serving canned JSON in the exact shape the real one returns, captured
+live) — so the real httpx client, the real streaming cap, the real
+readability/markdownify extraction and the real error paths all run,
+hermetically. _BRAVE_URL is a module constant read at call time, so
+monkeypatching it at the fixture is the whole trick; the fixture 422s any
+request that does not carry the test subscription token.
 
 Extraction assertions hold with OR without node: readabilipy's pure-Python
 mode produces an article too, so `extracted` is True either way and only the
@@ -33,7 +35,7 @@ from crow_cli.tools.results import (
     WebSearchResult,
 )
 
-from crow_cli.tools.web_tool import _answer, _engine_down, _is_html, _is_texty
+from crow_cli.tools.web_tool import _is_html, _is_texty
 
 MOD = sys.modules["crow_cli.tools.web_tool"]
 
@@ -54,66 +56,57 @@ JS_PAGE = (
     "</script></body></html>"
 )
 
-# Captured live from SearXNG 2026.9: every top-level key it returns, of which
-# the MCP tool kept exactly one (`results`).
-FULL = {
-    "query": "full",
-    "results": [
-        {
-            "url": "https://a.example/1",
-            "title": "First",
-            "content": "Snippet one",
-            "score": 3.5,
-            "engines": ["bing", "naver"],
-            "publishedDate": "2026-01-02T03:04:05",
-        },
-        {
-            "url": "https://b.example/2",
-            "title": "Second",
-            "content": "Snippet two",
-            "score": 1.0,
-            "engines": ["bing"],
-        },
-        {"url": "https://c.example/3", "title": "Third", "score": 0.0},
-    ],
-    # A plugin answer, verbatim: four rendering fields around one worth
-    # reading.
-    "answers": [
-        {
-            "url": None,
-            "engine": "plugin: time_zone",
-            "parsed_url": None,
-            "template": "answer/legacy.html",
-            "answer": "Sep 6, 2026, 8:24:44\u202fAM",
-        }
-    ],
-    "infoboxes": [
-        {
-            "infobox": "Albert Einstein",
-            "id": "https://en.wikipedia.org/wiki/Albert_Einstein",
-            "content": "German-born theoretical physicist.",
-            "urls": [{"title": "Wikipedia", "url": "https://en.wikipedia.org/x"}],
-        }
-    ],
-    "suggestions": ["related one", "related two"],
-    "corrections": ["speling"],
-    "unresponsive_engines": [["duckduckgo", "CAPTCHA"], "brave"],
+# Captured live from the Brave Search API (Dec 2026), trimmed to the fields
+# the mapping reads. <strong>/<em> markup in descriptions is real — Brave
+# highlights query terms, and _plain strips it.
+BRAVE_FULL = {
+    "type": "search",
+    "query": {
+        "original": "anything",
+        "related_queries": ["related one", "related two"],
+        "more_results_available": True,
+    },
+    "web": {
+        "results": [
+            {
+                "title": "First",
+                "url": "https://a.example/1",
+                "description": "Snippet <strong>one</strong>",
+                "page_age": "2026-01-02T03:04:05",
+                "extra_snippets": ["Extra <em>passage</em>"],
+            },
+            {
+                "title": "Second",
+                "url": "https://b.example/2",
+                "description": "Snippet two",
+            },
+            {"title": "Third", "url": "https://c.example/3"},
+        ]
+    },
+    "infobox": {
+        "results": [
+            {
+                "title": "Albert Einstein",
+                "url": "https://en.wikipedia.org/wiki/Albert_Einstein",
+                "description": "German-born theoretical physicist.",
+            }
+        ]
+    },
 }
-# Answer types with no `answer` key exist (Translations, WeatherAnswer in
-# searx/result_types/answer.py) — the payload minus boilerplate is the honest
-# rendering, not str() of a dict and not an invented string.
-ODD_ANSWER = {
-    "engine": "plugin: deepl",
-    "template": "answer/translations.html",
-    "url": None,
-    "parsed_url": None,
-    "translations": [{"text": "foobar", "synonyms": ["foo", "bar"]}],
-}
-LEGACY = {
-    "results": [{"url": "https://a.example/1", "title": "First", "content": "c"}],
-    "answers": ["a plain string answer"],
-    "infoboxes": [{"urls": [{"url": "https://entity.example"}], "content": "x"}],
-    "unresponsive_engines": ["startpage"],
+BRAVE_CONTEXT = {
+    "grounding": {
+        "generic": [
+            {
+                "url": "https://a.example/1",
+                "title": "First",
+                "snippets": ["passage one", "passage two"],
+            }
+        ],
+        "map": [],
+    },
+    "sources": {
+        "https://a.example/1": {"title": "First", "hostname": "a.example"}
+    },
 }
 
 
@@ -137,22 +130,34 @@ class _Handler(BaseHTTPRequestHandler):
         parts = urlsplit(self.path)
         route = parts.path
         query = parse_qs(parts.query)
-        if route == "/search":
+        if route in ("/web/search", "/llm/context"):
+            if self.headers.get("X-Subscription-Token") != "test-token":
+                self._send(422, json.dumps({"error": {
+                    "code": "SUBSCRIPTION_TOKEN_INVALID",
+                    "detail": "The provided subscription token is invalid.",
+                }}).encode(), "application/json")
+                return
             q = (query.get("q") or [""])[0]
-            if q == "notjson":
-                self._send(200, b"<html>not json</html>", "text/html")
-            elif q == "empty":
-                self._send(200, json.dumps({"results": [], "query": q}).encode(),
+            if route == "/llm/context":
+                self._send(200, json.dumps(BRAVE_CONTEXT).encode(),
                            "application/json")
+            elif q == "notjson":
+                self._send(200, b"<html>not json</html>", "text/html")
             elif q == "bare":
                 self._send(200, b"{}", "application/json")
-            elif q == "odd":
-                self._send(200, json.dumps({"results": [], "answers": [ODD_ANSWER]}).encode(),
-                           "application/json")
-            elif q == "legacy":
-                self._send(200, json.dumps(LEGACY).encode(), "application/json")
+            elif q == "quota":
+                self._send(429, json.dumps({"error": {
+                    "code": "QUOTA_LIMITED",
+                    "detail": "Request quota limit exceeded for plan.",
+                }}).encode(), "application/json")
+            elif q == "speling":
+                body = dict(BRAVE_FULL, query={
+                    "original": "speling", "altered": "spelling",
+                })
+                self._send(200, json.dumps(body).encode(), "application/json")
             else:
-                self._send(200, json.dumps(FULL).encode(), "application/json")
+                self._send(200, json.dumps(BRAVE_FULL).encode(),
+                           "application/json")
         elif route == "/page.html":
             self._send(200, PAGE.encode(), "text/html; charset=utf-8")
         elif route == "/html-noctype":
@@ -213,9 +218,10 @@ def base():
 
 @pytest.fixture(autouse=True)
 def _clean(base, monkeypatch):
-    """Every test talks to the fixture, never to a real SearXNG, and starts
+    """Every test talks to the fixture, never to real Brave, and starts
     with an empty register and an undecided readability cache."""
-    monkeypatch.setenv("SEARXNG_URL", base)
+    monkeypatch.setattr(MOD, "_BRAVE_URL", base)
+    monkeypatch.setenv("BRAVE_API_KEY", "test-token")
     monkeypatch.setattr(MOD, "_readability", None)
     clear()
     yield
@@ -258,8 +264,9 @@ async def _browser_down():
 
 @pytest.mark.asyncio
 async def test_search_parses_every_part_of_the_response():
-    """The five keys the MCP tool discarded are the point of the port:
-    `unresponsive` is what tells a degraded backend from a bad query."""
+    """Brave's response beyond the links: infobox, related queries, and the
+    extra_snippets that ride along with the description — with the query-term
+    markup stripped."""
     r = await web.search("anything")
     assert isinstance(r, WebSearchResult) and r
     assert r.query == "anything"
@@ -268,55 +275,31 @@ async def test_search_parses_every_part_of_the_response():
     assert (hit.url, hit.title, hit.content) == (
         "https://a.example/1",
         "First",
-        "Snippet one",
+        "Snippet one\nExtra passage",
     )
-    assert hit.score == 3.5 and hit.engines == ["bing", "naver"]
     assert hit.published == "2026-01-02T03:04:05"
     assert r.urls == ["https://a.example/1", "https://b.example/2", "https://c.example/3"]
     assert r.suggestions == ["related one", "related two"]
-    assert r.corrections == ["speling"]
-    assert r.unresponsive == ["duckduckgo (CAPTCHA)", "brave"]
+    assert r.corrections == []
     assert r.infoboxes[0].topic == "Albert Einstein"
     assert r.infoboxes[0].url == "https://en.wikipedia.org/wiki/Albert_Einstein"
     assert r.infoboxes[0].content == "German-born theoretical physicist."
 
 
 @pytest.mark.asyncio
-async def test_search_answer_is_the_text_not_the_dict():
-    """A plugin answer arrives as {url, engine, parsed_url, template, answer}.
-    str() of that dict buries the one field worth reading under four that are
-    rendering boilerplate — and answers are the most valuable part of a
-    search response, a direct answer beating ten links."""
-    r = await web.search("time")
-    assert r.answers == ["Sep 6, 2026, 8:24:44\u202fAM"]
-    assert r.text.splitlines()[1] == "ANSWER: Sep 6, 2026, 8:24:44\u202fAM"
-
-
-@pytest.mark.asyncio
-async def test_search_answer_without_an_answer_key_stays_structured():
-    """Translations and WeatherAnswer have no `answer` field at all. JSON
-    minus the boilerplate is honest; str() of a dict is not."""
-    r = await web.search("odd")
-    assert r.answers == [json.dumps({"translations": ODD_ANSWER["translations"]})]
-    assert "template" not in r.answers[0]
-
-
-@pytest.mark.asyncio
-async def test_search_legacy_shapes():
-    """Older builds: answers as bare strings, unresponsive as bare engine
-    names, an infobox with no `id` (its url comes from urls[])."""
-    r = await web.search("legacy")
-    assert r.answers == ["a plain string answer"]
-    assert r.unresponsive == ["startpage"]
-    assert r.infoboxes[0].topic == ""
-    assert r.infoboxes[0].url == "https://entity.example"
+async def test_search_spellcheck_becomes_a_correction():
+    """query.altered is Brave's spellcheck; it only counts as a correction
+    when it actually differs from what was asked."""
+    r = await web.search("speling")
+    assert r.corrections == ["spelling"]
+    assert "corrections: spelling" in r.text
 
 
 @pytest.mark.asyncio
 async def test_search_missing_keys_are_empty_not_errors():
     r = await web.search("bare")
     assert (r.hits, r.total, r.answers, r.infoboxes) == ([], 0, [], [])
-    assert (r.suggestions, r.corrections, r.unresponsive) == ([], [], [])
+    assert (r.suggestions, r.corrections) == ([], [])
     assert r.text == "bare — 0 of 0 hits"
     assert r  # an empty result is a successful search, not a failure
 
@@ -338,11 +321,27 @@ async def test_search_limit_zero_is_empty_not_everything():
 
 
 @pytest.mark.asyncio
-async def test_search_down_backend_is_an_error_naming_the_url(monkeypatch):
+async def test_search_missing_key_is_an_error(monkeypatch):
+    monkeypatch.delenv("BRAVE_API_KEY")
+    with pytest.raises(WebError, match="BRAVE_API_KEY is not set"):
+        await web.search("anything")
+
+
+@pytest.mark.asyncio
+async def test_search_wrong_key_surfaces_braves_422(monkeypatch):
+    """The fixture 422s any token but the test one — so every passing search
+    already proves the header rides along; this pins the failure shape."""
+    monkeypatch.setenv("BRAVE_API_KEY", "wrong-token")
+    with pytest.raises(WebError, match="SUBSCRIPTION_TOKEN_INVALID"):
+        await web.search("anything")
+
+
+@pytest.mark.asyncio
+async def test_search_down_backend_is_an_error(monkeypatch):
     """"No results" is exactly how a broken backend hides, and web search is
-    not optional equipment — so an unreachable SearXNG raises."""
-    monkeypatch.setenv("SEARXNG_URL", "http://127.0.0.1:1")
-    with pytest.raises(WebError, match=r"SearXNG at http://127.0.0.1:1"):
+    not optional equipment — so an unreachable Brave raises."""
+    monkeypatch.setattr(MOD, "_BRAVE_URL", "http://127.0.0.1:1")
+    with pytest.raises(WebError, match="Brave Search API did not answer"):
         await web.search("anything")
 
 
@@ -353,11 +352,43 @@ async def test_search_non_json_is_an_error():
 
 
 @pytest.mark.asyncio
-async def test_search_http_error_is_an_error(monkeypatch, base):
-    """A non-200 from SearXNG must not come back as an empty result set."""
-    monkeypatch.setenv("SEARXNG_URL", f"{base}/missing")
-    with pytest.raises(WebError, match=r"did not answer 'anything'.*404 Not Found"):
-        await web.search("anything")
+async def test_search_http_error_names_braves_code():
+    """A 429 is two different problems — QUOTA_LIMITED (the month's credit
+    is gone) vs RATE_LIMITED (per-second backoff). The error must carry
+    Brave's own code, not just the status."""
+    with pytest.raises(WebError, match=r"429.*QUOTA_LIMITED"):
+        await web.search("quota")
+
+
+# --- context ---------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_context_returns_grounding_passages():
+    r = await web.context("anything")
+    assert r.query == "anything"
+    assert r.urls == ["https://a.example/1"]
+    assert r.hits[0].content == "passage one\npassage two"
+    assert r.sources["https://a.example/1"]["hostname"] == "a.example"
+    assert r.text.startswith("anything — 1 grounded sources")
+
+
+@pytest.mark.asyncio
+async def test_context_max_tokens_must_be_in_braves_range():
+    for bad in (999, 40000):
+        with pytest.raises(WebError, match="max_tokens must be 1024-32768"):
+            await web.context("anything", max_tokens=bad)
+
+
+@pytest.mark.asyncio
+async def test_context_records_entry():
+    begin_cell(session_id="s1", parent_tool_call_id="t/c")
+    await web.context("anything")
+    entries = pending()
+    assert [(e.tool, e.mode, e.status, e.result_kind) for e in entries] == [
+        ("web", "context", "completed", "context")
+    ]
+    assert entries[0].args["target"] == "anything"
 
 
 @pytest.mark.asyncio
@@ -666,9 +697,8 @@ async def test_string_mode_api_is_gone():
 
 @pytest.mark.asyncio
 async def test_missing_and_blank_target():
-    """A blank query is a caller bug, and SearXNG answers one with a plugin's
-    clock reading instead of an error — a nonsense success that hides the
-    mistake."""
+    """A blank query is a caller bug — raising is the only honest answer.
+    A backend that "answers" it with something clever hides the mistake."""
     for mode in ("search", "fetch"):
         with pytest.raises(WebError, match=rf"web.{mode} requires target="):
             await getattr(web, mode)()
@@ -750,20 +780,6 @@ def test_is_texty():
     assert not _is_texty("application/pdf")
     assert not _is_texty("image/png")
     assert not _is_texty("application/octet-stream")
-
-
-def test_answer_shapes():
-    assert _answer("plain") == "plain"
-    assert _answer({"answer": "the text", "template": "t"}) == "the text"
-    assert _answer({"engine": "e", "translations": [1]}) == '{"translations": [1]}'
-    assert _answer(42) == "42"
-
-
-def test_engine_down_shapes():
-    assert _engine_down(["duckduckgo", "CAPTCHA"]) == "duckduckgo (CAPTCHA)"
-    assert _engine_down(["duckduckgo"]) == "duckduckgo"
-    assert _engine_down(["duckduckgo", ""]) == "duckduckgo"
-    assert _engine_down("brave") == "brave"
 
 
 def test_use_readability_without_node(monkeypatch):

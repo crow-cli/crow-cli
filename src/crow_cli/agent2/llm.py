@@ -393,7 +393,11 @@ def _accumulate_chunk(chunk: Any, state: StreamState) -> list[tuple[str, Any]]:
     delta = chunk.choices[0].delta
     tokens: list[tuple[str, Any]] = []
 
-    reasoning = getattr(delta, "reasoning_content", None)
+    # OpenRouter sends the thinking in `reasoning`; most OpenAI-compatible
+    # servers use `reasoning_content`. Either one is the thinking stream.
+    reasoning = getattr(delta, "reasoning_content", None) or getattr(
+        delta, "reasoning", None
+    )
     if reasoning:
         state.thinking.append(reasoning)
         tokens.append(("thinking", reasoning))
