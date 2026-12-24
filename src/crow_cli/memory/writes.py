@@ -21,10 +21,11 @@ from .models import (
     SessionTab,
     SubtoolCall,
     Task,
+    TaskAttempt,
     TaskDelivery,
     now_iso,
 )
-from .reads import count_tasks, get_goal
+from .reads import attempt_dict, count_tasks, get_goal
 
 
 def add_message(
@@ -181,6 +182,118 @@ def set_task_sub_session(engine, task_id: str, sub_session: str) -> None:
         task = db.query(Task).filter_by(task_id=task_id).first()
         if task is not None:
             task.sub_session = sub_session
+            db.commit()
+
+
+def start_task_attempt(
+    engine,
+    task_id: str,
+    *,
+    delegation_id: str | None = None,
+    plan_item_id: str | None = None,
+    prompt: str = "",
+) -> dict:
+    """Append the next attempt row for a task and return it as a dict.
+
+    ``delegation_id`` is minted on the FIRST attempt and reused on every
+    ``task_send`` — same delegate, new attempt. ``attempt`` counts from 1.
+    ``plan_item_id`` defaults to the previous attempt's, so a re-send keeps
+    serving the same plan item unless the caller names another.
+    """
+    with Session(engine) as db:
+        prior = (
+            db.query(TaskAttempt)
+            .filter_by(task_id=task_id)
+            .order_by(TaskAttempt.attempt.desc())
+            .first()
+        )
+        row = TaskAttempt(
+            task_id=task_id,
+            attempt=(prior.attempt + 1) if prior is not None else 1,
+            delegation_id=(
+                delegation_id
+                or (prior.delegation_id if prior is not None else uuid.uuid4().hex)
+            ),
+            plan_item_id=(
+                plan_item_id
+                if plan_item_id is not None
+                else (prior.plan_item_id if prior is not None else None)
+            ),
+            prompt=prompt,
+            status="running",
+        )
+        db.add(row)
+        db.commit()
+        return attempt_dict(row)
+
+
+def set_attempt_sub_session(
+    engine, task_id: str, attempt: int, sub_session: str
+) -> None:
+    """Record the child's wire session id on an attempt once session/new lands."""
+    with Session(engine) as db:
+        row = (
+            db.query(TaskAttempt)
+            .filter_by(task_id=task_id, attempt=attempt)
+            .first()
+        )
+        if row is not None:
+            row.sub_session = sub_session
+            db.commit()
+
+
+def finish_task_attempt(
+    engine,
+    task_id: str,
+    attempt: int,
+    *,
+    status: str,
+    result: str | None = None,
+) -> bool:
+    """Close a running attempt. Idempotent: an already-terminal attempt
+    returns False so a cancel/completion race finalizes once."""
+    with Session(engine) as db:
+        row = (
+            db.query(TaskAttempt)
+            .filter_by(task_id=task_id, attempt=attempt)
+            .first()
+        )
+        if row is None or row.status != "running":
+            return False
+        row.status = status
+        row.result = result
+        row.finished_at = now_iso()
+        db.commit()
+        return True
+
+
+def mark_attempt_reported(engine, task_id: str, attempt: int, *, note: str = "") -> bool:
+    """Stamp the outbox watermark: the extension acknowledged this attempt."""
+    with Session(engine) as db:
+        row = (
+            db.query(TaskAttempt)
+            .filter_by(task_id=task_id, attempt=attempt)
+            .first()
+        )
+        if row is None:
+            return False
+        row.reported_at = now_iso()
+        row.report_note = note or None
+        db.commit()
+        return True
+
+
+def note_attempt_report(engine, task_id: str, attempt: int, note: str) -> None:
+    """Record why a report stayed unacknowledged — leaves reported_at NULL
+    so the next reconcile replays it."""
+    with Session(engine) as db:
+        row = (
+            db.query(TaskAttempt)
+            .filter_by(task_id=task_id, attempt=attempt)
+            .first()
+        )
+        if row is not None:
+            row.report_note = note
             db.commit()
 
 

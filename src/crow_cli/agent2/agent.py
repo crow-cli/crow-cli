@@ -434,6 +434,7 @@ class CrowAgentV2:
                 "supply it came up with", session_id,
             )
         await self.sessions.provision(session, mcp_servers)
+        await self.sessions.announce_resume(session)
         await self._advertise_commands(session_id)
         if wants_replay(replay_from):
             await replay(

@@ -110,6 +110,10 @@ class Deps:
     #: Rebuild the session's MCP client if its server died mid-call. See
     #: :data:`.tools.Reconnect`; None means a dead server stays dead.
     reconnect: Optional[Reconnect] = None
+    #: Merged AgentHooks of the enabled extensions (None when none). The
+    #: compaction seam is here because compaction.run's on_compact callback is
+    #: synchronous and the hook is async.
+    agent_hooks: Any = None
 
 
 @dataclass
@@ -247,6 +251,7 @@ async def _step(state: LoopState, turn: int, deps: Deps, engine: Any) -> Step:
             # Rebind so every later write in this prompt lands on it.
             state.ctx = ctx.with_session(new_session)
             state.compacted_at_len = len(new_session.messages)
+            await _extension_after_compact(deps, ctx, new_session, engine, emitter)
             log.info("Compaction complete — %d messages", len(new_session.messages))
             return Restart()
 
@@ -334,3 +339,36 @@ async def _persist_cancelled_stream(session: AgentSession, state: StreamState, l
     await session.add_assistant_response(state.thinking, state.content, tool_calls, log, None)
     if tool_calls:
         await session.add_tool_response(cancelled_tool_results(tool_calls), log)
+
+
+async def _extension_after_compact(
+    deps: Deps, ctx: TurnCtx, new_session: AgentSession, engine: Any, emitter: Emitter
+) -> None:
+    """Tell the extension the session compacted; land its context as a message.
+
+    Fired here rather than in the driver because compaction.run's on_compact
+    callback is synchronous and the hook is async. The wire session id is
+    unchanged across compaction; only the agent row (agent_id) moved, which is
+    what the two refs say.
+    """
+    if deps.agent_hooks is None or deps.agent_hooks.session_compacted is None:
+        return
+    from crow_cli.ext import invoke, session_ref
+
+    old_ref = session_ref(ctx.session, "compact", engine=engine)
+    new_ref = session_ref(new_session, "compact", engine=engine)
+    outcome = await invoke(deps.agent_hooks.session_compacted, old_ref, new_ref)
+    if outcome is None:
+        return
+    if outcome.status != "accepted":
+        logger.warning(
+            "session_compacted -> %s: %s", outcome.status, outcome.reason
+        )
+        return
+    text = str(outcome.data.get("context") or "")
+    if not text:
+        return
+    # Same shape as a mailbox delivery: a synthetic user message echoed to the
+    # client, so a conversation that hides its own inputs stays followable.
+    await new_session.add_message({"role": "user", "content": text})
+    await emitter.user_chunk(emitter.start_message(), text)

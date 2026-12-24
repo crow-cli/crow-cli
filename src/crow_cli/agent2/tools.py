@@ -577,6 +577,10 @@ async def _run_execute(
             # to delegate at all. Derived from the session's own persisted
             # prompt_args, never from the model's arguments.
             "rlm_depth": ctx.session.rlm_depth,
+            # The extensions enabled for this launch, so the kernel can bind
+            # their subtools and read their KernelHooks. Resolved from config
+            # in the agent process; the kernel reads no config itself.
+            "extensions": ctx.config.extension_payload(),
         },
     )
 

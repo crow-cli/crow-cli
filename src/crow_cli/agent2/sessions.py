@@ -48,9 +48,18 @@ from fastmcp.client.transports import MCPConfigTransport
 from crow_cli.agent.llm import configure_llm
 from crow_cli.agent.logger import setup_logger
 from crow_cli.agent.mcp_client import get_tools, merge_mcp_servers
-from crow_cli.agent.prompt import SystemPromptFactory, default_system_prompt
+from crow_cli.agent.prompt import SystemPromptFactory, SystemPromptResponse, default_system_prompt
 from crow_cli.agent.session import AgentSession, get_coolname, make_agent_session
 from crow_cli.config import Config
+from crow_cli.ext import (
+    AgentHooks,
+    Outcome,
+    SessionRef,
+    invoke,
+    load_agent_extensions,
+    merge_agent_hooks,
+    session_ref,
+)
 from crow_cli.memory import (
     build_agent_id,
     delegation_tool_call_ids,
@@ -161,6 +170,10 @@ class SessionRegistry:
         self.conn = conn
         self.model_override = model_override
         self.hooks = tuple(hooks)
+        # Extensions are loaded ONCE per agent process (fail fast on a bad
+        # module path at startup) and their agent-side tables merged into one.
+        self.loaded_extensions = load_agent_extensions(config.active_extensions())
+        self.agent_hooks: AgentHooks = merge_agent_hooks(self.loaded_extensions)
         self.system_prompt = system_prompt or default_system_prompt
         self.compactor = compactor
         self.compact_system_prompt = compact_system_prompt
@@ -456,6 +469,30 @@ class SessionRegistry:
             return [], None
         return list_session_infos(self.engine, cwd, limit, offset)
 
+    # -- extensions --------------------------------------------------------
+
+    async def _fire(self, hook_name: str, *args: Any) -> Optional[Outcome]:
+        """Run one agent hook (if any extension supplies it), never raising.
+
+        A refused or unavailable outcome is logged here; callers decide what
+        it means for them (context hooks continue without context, gates fail
+        closed in the kernel, not here).
+        """
+        hook = getattr(self.agent_hooks, hook_name, None)
+        if hook is None:
+            return None
+        outcome = await invoke(hook, *args)
+        if outcome is not None and outcome.status != "accepted":
+            logger.warning(
+                "extension hook %s -> %s: %s",
+                hook_name, outcome.status, outcome.reason,
+            )
+        return outcome
+
+    async def announce_resume(self, session: AgentSession) -> None:
+        """Fire the session_resume hook for a session being re-attached."""
+        await self._fire("session_resume", session_ref(session, "resume", engine=self.engine))
+
     # -- creation / provisioning -------------------------------------------
 
     async def create(
@@ -478,7 +515,30 @@ class SessionRegistry:
             mcp_client = await self._stack_for(session_id).enter_async_context(mcp_client)
         tools = await get_tools(mcp_client)
 
+        # The extension sees the new session before its system prompt is
+        # built: whatever context it returns rides template_args, rendered by
+        # the {% if extension_context %} block of the prompt template.
+        new_ref = SessionRef(
+            session_id=session_id,
+            agent_id=build_agent_id(session_id, 1, 1),
+            cwd=cwd,
+            kind="new",
+            engine=self.engine,
+        )
+        outcome = await self._fire("session_new", new_ref)
+        extension_context = ""
+        if outcome is not None and outcome.status == "accepted":
+            extension_context = str(outcome.data.get("context") or "")
+
         system_prompt = self.system_prompt(self.config, cwd, session_id)
+        if extension_context:
+            system_prompt = SystemPromptResponse(
+                template=system_prompt.template,
+                template_args={
+                    **system_prompt.template_args,
+                    "extension_context": extension_context,
+                },
+            )
         session = await make_agent_session(
             self.config,
             tools,
@@ -571,6 +631,27 @@ class SessionRegistry:
             forked.agent_id, mcp_servers_to_wire(mcp_servers)
         )
         await self.provision(forked, mcp_servers)
+        source_ref = SessionRef(
+            session_id=session_id,
+            agent_id=session_id,
+            cwd=cwd,
+            kind="fork",
+            engine=self.engine,
+        )
+        new_ref = session_ref(
+            forked, "fork", engine=self.engine, parent_session_id=session_id
+        )
+        outcome = await self._fire("session_fork", new_ref, source_ref)
+        context = (
+            str(outcome.data.get("context") or "")
+            if outcome is not None and outcome.status == "accepted"
+            else ""
+        )
+        if context:
+            # The fork inherits the source's system prompt (and with it the
+            # open-time snapshot); the fresh snapshot lands as a user message
+            # so the new session starts from the plan as it is NOW.
+            await forked.add_message({"role": "user", "content": context})
         logger.info(
             "forked %s from %s (forked_at=%s, %d messages in view)",
             forked.agent_id, session_id, forked.forked_at, len(forked.messages),
@@ -744,6 +825,7 @@ class SessionRegistry:
                 # dies, which may be many turns from now.
                 reconnect=self.reconnect_mcp,
                 hooks=self.hooks,
+                agent_hooks=self.agent_hooks,
                 compactor=self.compactor,
                 compact_system_prompt=self.compact_system_prompt,
                 chunk_log_dir=str(chunk_log_dir) if chunk_log_dir else None,
@@ -779,6 +861,22 @@ class SessionRegistry:
         ``_inbox_for`` already answers None for a session with no driver, so a
         poke for the closed one is dropped where it was always dropped.
         """
+        live_session = next(
+            (s for a, s in self.sessions.items() if wire_session_id(a) == session_id),
+            None,
+        )
+        close_ref = (
+            session_ref(live_session, "close", engine=self.engine)
+            if live_session is not None
+            else SessionRef(
+                session_id=session_id,
+                agent_id=session_id,
+                cwd="",
+                kind="close",
+                engine=self.engine,
+            )
+        )
+        await self._fire("session_close", close_ref)
         driver = self.drivers.pop(session_id, None)
         if driver is not None:
             await driver.stop()

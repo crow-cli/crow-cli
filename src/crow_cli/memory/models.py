@@ -103,6 +103,36 @@ class Task(Base):
     finished_at = Column(Text, nullable=True)
 
 
+class TaskAttempt(Base):
+    """One launch or re-send of a task, and the extension's view of it.
+
+    ``task`` rows hold the handle and the latest result; an attempt holds what
+    an extension needs to follow the work across turns. ``delegation_id`` is
+    minted once per task and survives every ``task_send`` (the child is the
+    same delegate); ``attempt`` counts launches so a retry is distinguishable.
+    ``plan_item_id`` names the plan item the task serves (empty = unattached).
+    ``reported_at`` is the outbox watermark: NULL on a terminal attempt whose
+    ``task_report`` was never acknowledged, so the next kernel attach can
+    replay it (task_reconcile).
+    """
+
+    __tablename__ = "task_attempts"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    task_id = Column(Text, nullable=False, index=True)
+    attempt = Column(Integer, nullable=False, default=1)
+    delegation_id = Column(Text, nullable=False, index=True)
+    plan_item_id = Column(Text, nullable=True)
+    sub_session = Column(Text, nullable=True)
+    prompt = Column(Text, nullable=False, default="")
+    status = Column(Text, nullable=False, default="running")
+    result = Column(Text, nullable=True)
+    started_at = Column(Text, nullable=False, default=now_iso)
+    finished_at = Column(Text, nullable=True)
+    reported_at = Column(Text, nullable=True)
+    report_note = Column(Text, nullable=True)
+
+
 class TaskDelivery(Base):
     """Durable mailbox: completions land here THE MOMENT they arrive
     (inserted in the SAME commit as the task's status flip). The agent

@@ -555,7 +555,15 @@ async def test_agent_argv_really_starts_a_v2_agent_that_can_open_a_session(tmp_p
 
 
 def test_agent_argv_names_the_v2_entry_point():
-    assert agent_argv() == [sys.executable, "-m", "crow_cli.agent2.main"]
+    # ``--no-extensions`` is always sent to the child: extensions are the
+    # parent's config, and the child is a delegate in the parent's harness —
+    # it must not load a second copy of the plan adapter.
+    assert agent_argv() == [
+        sys.executable,
+        "-m",
+        "crow_cli.agent2.main",
+        "--no-extensions",
+    ]
 
 
 def test_agent_argv_threads_the_config_pointers_and_the_model():
@@ -569,6 +577,7 @@ def test_agent_argv_threads_the_config_pointers_and_the_model():
         "/cf.yaml",
         "--model",
         "m",
+        "--no-extensions",
     ]
 
 
@@ -582,7 +591,7 @@ def test_agent_argv_names_the_acp2_subcommand_in_a_frozen_build(monkeypatch):
     ``cli.main.run_agent2`` declares the ones ``agent.main`` does.
     """
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    assert agent_argv() == [sys.executable, "acp2"]
+    assert agent_argv() == [sys.executable, "acp2", "--no-extensions"]
     assert agent_argv(model="m", config_dir=Path("/cd"), config_file=Path("/cf.yaml")) == [
         sys.executable,
         "acp2",
@@ -592,6 +601,7 @@ def test_agent_argv_names_the_acp2_subcommand_in_a_frozen_build(monkeypatch):
         "/cf.yaml",
         "--model",
         "m",
+        "--no-extensions",
     ]
 
 

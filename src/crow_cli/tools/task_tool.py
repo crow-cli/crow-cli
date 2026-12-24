@@ -47,25 +47,45 @@ import asyncio
 import contextlib
 import os
 import sys
-from dataclasses import dataclass, field
+import uuid
+from dataclasses import dataclass, field, replace
 
 import crow_cli.memory as cm
 from crow_cli.client2.subagent import SubagentDriver, child_config
+from crow_cli.ext import (
+    ReconcileBatch,
+    TaskBinding,
+    TaskIntent,
+    TaskRelease,
+    TaskReport,
+    invoke,
+)
+from crow_cli.ext.kernel import hooks as _extension_hooks
+from crow_cli.ext.kernel import take_reconcile
 from crow_cli.memory.messages import last_assistant_text
 from crow_cli.memory.reads import (
+    attempt_dict,
     get_session_mcp_servers,
     get_task,
+    latest_task_attempt,
     list_agents,
     load_agent_messages,
     owner_tasks,
+    reconcile_attempts,
+    task_attempts,
     task_by_sub_session,
 )
 from crow_cli.memory.writes import (
     cancel_task,
     finish_task,
+    finish_task_attempt,
     launch_next_task,
+    mark_attempt_reported,
+    note_attempt_report,
     reopen_task,
+    set_attempt_sub_session,
     set_task_sub_session,
+    start_task_attempt,
 )
 from crow_cli.wake import Poke, publish_wake
 
@@ -114,6 +134,7 @@ class LiveTask:
     bus: str
     driver: SubagentDriver
     prompt: str
+    intent: TaskIntent | None = None
     watcher: asyncio.Task | None = None
     poked: bool = False
     waiters: int = 0
@@ -223,6 +244,104 @@ def _register_task(
     )
 
 
+def _gate_message(hook: str, outcome) -> str:
+    """The refusal a failed gate shows the model: hook, status, reason —
+    verbatim, so "refused" (a decision) cannot be read as "unavailable" (an
+    outage) or the other way round."""
+    return f"{hook} {outcome.status}: {outcome.reason or '(no reason given)'}"
+
+
+async def _release(hooks, intent: TaskIntent, reservation: dict, reason: str) -> None:
+    """Bookkeeping hook: a reservation is being handed back. Never raises —
+    the caller is already on a failure path."""
+    if hooks.task_release is None:
+        return
+    outcome = await invoke(
+        hooks.task_release,
+        TaskRelease(intent=intent, reservation=dict(reservation or {}), reason=reason),
+    )
+    if outcome is not None and outcome.status != "accepted":
+        print(
+            f"task: task_release {outcome.status}: {outcome.reason}",
+            file=sys.stderr,
+        )
+
+
+async def _maybe_reconcile(engine, owner_session: str) -> None:
+    """Fire ``task_reconcile`` once per kernel activation, on the first task
+    action after the extension was bound.
+
+    A kernel reset kills the children it was driving but leaves their attempt
+    rows marked running, and an outage during ``task_report`` leaves a
+    terminal attempt unacked. The batch hands both to the adapter, which
+    replays/comparisons idempotently.
+    """
+    if not take_reconcile():
+        return
+    hooks = _extension_hooks()
+    if hooks.task_reconcile is None:
+        return
+    open_, unreported = reconcile_attempts(engine, owner_session)
+    outcome = await invoke(
+        hooks.task_reconcile, ReconcileBatch(open=open_, unreported=unreported)
+    )
+    if outcome is None:
+        return
+    if outcome.status != "accepted":
+        print(
+            f"task: task_reconcile {outcome.status}: {outcome.reason}",
+            file=sys.stderr,
+        )
+        return
+    for entry in unreported:
+        mark_attempt_reported(
+            engine,
+            entry["task_id"],
+            int(entry["attempt"]),
+            note="reconciled",
+        )
+
+
+async def _report_attempt(
+    engine, live: LiveTask, status: str, result: str
+) -> None:
+    """Close the attempt row and hand the outcome to the extension outbox.
+
+    Bookkeeping only: a refused/unavailable report leaves ``reported_at`` NULL
+    for ``task_reconcile`` to replay and never touches the delivery that has
+    already committed. With no extension loaded the watermark is stamped with
+    a note so old attempts do not replay when one is enabled later.
+    """
+    intent = live.intent
+    if intent is None:
+        return
+    finish_task_attempt(engine, live.task_id, intent.attempt, status=status, result=result)
+    hooks = _extension_hooks()
+    if hooks.task_report is None:
+        mark_attempt_reported(engine, live.task_id, intent.attempt, note="no extension")
+        return
+    outcome = await invoke(
+        hooks.task_report,
+        TaskReport(
+            intent=intent, sub_session=live.sub, status=status, result=result
+        ),
+    )
+    if outcome is not None and outcome.status == "accepted":
+        mark_attempt_reported(
+            engine,
+            live.task_id,
+            intent.attempt,
+            note=str(outcome.data.get("note") or outcome.reason or ""),
+        )
+    elif outcome is not None:
+        note_attempt_report(
+            engine,
+            live.task_id,
+            intent.attempt,
+            f"{outcome.status}: {outcome.reason}",
+        )
+
+
 def _arm(
     engine,
     *,
@@ -233,6 +352,7 @@ def _arm(
     kind: str,
     driver: SubagentDriver,
     prompt: str,
+    intent: TaskIntent | None = None,
 ) -> LiveTask:
     """Hand a started child to a background watcher and return its handle.
 
@@ -250,6 +370,7 @@ def _arm(
         bus=redis_url(),
         driver=driver,
         prompt=prompt,
+        intent=intent,
     )
     _live()[sub] = live
     live.watcher = asyncio.create_task(
@@ -279,11 +400,12 @@ async def _watch(engine, live: LiveTask) -> None:
         # message. Read at commit time rather than fixed at launch, because a
         # wait can run out — and then the mailbox is the only way home.
         deliver = live.waiters == 0
+        landed = False
         if status == "cancelled":
             # The cancel was a synchronous call by the owner, who knows: no
             # delivery, and so no poke either. Waking a session to consult a
             # mailbox with nothing in it spends a turn for nothing.
-            cancel_task(engine, live.task_id)
+            landed = cancel_task(engine, live.task_id)
         else:
             if status == "failed":
                 landed = finish_task(
@@ -316,6 +438,11 @@ async def _watch(engine, live: LiveTask) -> None:
                         kind=live.kind,
                     ),
                 )
+        if landed:
+            # AFTER the commit (row + delivery in one tx), as the design
+            # requires: the extension is told what actually landed, and a
+            # failed report can never undo the mailbox.
+            await _report_attempt(engine, live, status, result or "")
     except Exception as e:
         # Nobody retrieves a bare create_task's exception, so a crash in here
         # looks exactly like a task that never finished. Be noisy.
@@ -330,7 +457,13 @@ async def _watch(engine, live: LiveTask) -> None:
             await live.driver.close()
 
 
-def _from_row(row, *, waited: bool = False, poked: bool = False) -> TaskResult:
+def _from_row(
+    row,
+    *,
+    waited: bool = False,
+    poked: bool = False,
+    attempts: list[dict] | None = None,
+) -> TaskResult:
     return TaskResult(
         task_id=row.task_id,
         status=row.status,
@@ -339,6 +472,7 @@ def _from_row(row, *, waited: bool = False, poked: bool = False) -> TaskResult:
         result=row.result or "",
         waited=waited,
         poked=poked,
+        attempts=attempts or [],
     )
 
 
@@ -414,6 +548,7 @@ async def task(
     priority: str = "low",
     tools: bool = True,
     kind: str = "subagent",
+    plan_item_id: str | None = None,
     timeout: float | None = _TASK_TIMEOUT,
 ) -> TaskResult:
     """Launch a subagent in its own process and get on with your turn.
@@ -446,6 +581,11 @@ async def task(
           job that must not touch anything.
         kind: a label stored on the row and carried on the wake. Free text;
           other wake sources (a timer, a queued job) use their own.
+        plan_item_id: the plan item this task serves, when a plan extension
+          (e.g. Kata) is active: it reserves/claims the item before the child
+          exists, binds the child's session to it, and reports the outcome.
+          Omit for unattached work — the task runs exactly the same, the
+          extension is simply not consulted.
         timeout: seconds a ``wait=True`` call blocks (default 900). None waits
           forever.
 
@@ -469,10 +609,42 @@ async def task(
     """
     cell = _cell()
     engine = _engine()
+    await _maybe_reconcile(engine, cell.session_id)
     cwd = os.getcwd()
     servers = get_session_mcp_servers(engine, cell.session_id) if tools else []
+
+    # The extension gate: reserve the plan item BEFORE any row, process or
+    # session exists, so a refusal costs nothing and leaves nothing behind.
+    # Unattached work (no plan_item_id) skips the gate entirely — a session
+    # with no plan extension pays one dict lookup here.
+    hooks = _extension_hooks()
+    intent = TaskIntent(
+        owner_session=cell.session_id,
+        task_id=None,
+        delegation_id=uuid.uuid4().hex,
+        attempt=1,
+        plan_item_id=plan_item_id or "",
+        prompt=prompt,
+        kind=kind,
+    )
+    reservation: dict = {}
+    if plan_item_id and hooks.task_reserve is not None:
+        outcome = await invoke(hooks.task_reserve, intent)
+        if outcome is not None and outcome.status != "accepted":
+            raise TaskError(_gate_message("task_reserve", outcome))
+        if outcome is not None:
+            reservation = dict(outcome.data)
+
     task_id = _register_task(
         engine, cell, prompt=prompt, model=model, priority=priority, kind=kind
+    )
+    intent = replace(intent, task_id=task_id)
+    start_task_attempt(
+        engine,
+        task_id,
+        delegation_id=intent.delegation_id,
+        plan_item_id=plan_item_id or None,
+        prompt=prompt,
     )
     driver = SubagentDriver()
     try:
@@ -482,6 +654,8 @@ async def task(
         # deliver=False: the caller is right here and about to be told by the
         # exception. The row still has to go terminal — a task left "running" is
         # a task its owner parks on forever.
+        finish_task_attempt(engine, task_id, intent.attempt, status="failed", result=str(e))
+        await _release(hooks, intent, reservation, f"launch failed: {e}")
         finish_task(
             engine,
             task_id,
@@ -494,6 +668,30 @@ async def task(
             await driver.close()
         raise TaskError(f"{task_id}: launch failed: {type(e).__name__}: {e}") from e
     set_task_sub_session(engine, task_id, sub)
+    set_attempt_sub_session(engine, task_id, intent.attempt, sub)
+
+    # Bind the child to the reservation before it receives a prompt. A
+    # refusal closes the child, hands the reservation back and marks the
+    # task failed — the child never sees a word of the prompt.
+    bind_outcome = await invoke(
+        hooks.task_bound, TaskBinding(intent=intent, sub_session=sub, reservation=reservation)
+    )
+    if bind_outcome is not None and bind_outcome.status != "accepted":
+        reason = _gate_message("task_bound", bind_outcome)
+        finish_task_attempt(engine, task_id, intent.attempt, status="failed", result=reason)
+        await _release(hooks, intent, reservation, f"bind refused: {reason}")
+        finish_task(
+            engine,
+            task_id,
+            result=reason,
+            status="failed",
+            content=f"[{task_id}: bind refused: {reason}]",
+            deliver=False,
+        )
+        with contextlib.suppress(Exception):
+            await driver.close()
+        raise TaskError(f"{task_id}: {reason}")
+
     live = _arm(
         engine,
         task_id=task_id,
@@ -503,6 +701,7 @@ async def task(
         kind=kind,
         driver=driver,
         prompt=prompt,
+        intent=intent,
     )
     if not wait:
         return _snapshot(live)
@@ -552,6 +751,7 @@ async def task_send(
     cell = _cell()
     engine = _engine()
     row = _resolve(engine, ref)
+    await _maybe_reconcile(engine, row.owner_session)
     sub = row.sub_session or ""
     if sub in _live():
         raise TaskError(
@@ -570,11 +770,41 @@ async def task_send(
             f"{row.task_id} never got a subagent session, so there is nothing to"
             " re-attach to — launch a new task instead"
         )
+    # The re-send is a NEW ATTEMPT of the same delegation: the delegation_id
+    # is the row's, the attempt number moves up, and the plan item is the one
+    # the task already serves (unless the latest attempt has none).
+    hooks = _extension_hooks()
+    prior = latest_task_attempt(engine, row.task_id)
+    intent = TaskIntent(
+        owner_session=cell.session_id,
+        task_id=row.task_id,
+        delegation_id=(
+            prior.delegation_id if prior is not None else uuid.uuid4().hex
+        ),
+        attempt=(prior.attempt + 1) if prior is not None else 1,
+        plan_item_id=(prior.plan_item_id or "") if prior is not None else "",
+        prompt=prompt,
+        kind=row.kind or "subagent",
+    )
+    reservation: dict = {}
+    if hooks.task_check is not None:
+        outcome = await invoke(hooks.task_check, intent)
+        if outcome is not None and outcome.status != "accepted":
+            raise TaskError(_gate_message("task_check", outcome))
+        if outcome is not None:
+            reservation = dict(outcome.data)
     if not reopen_task(engine, row.task_id):
         raise TaskError(
             f"{row.task_id} went running again between the check and the write,"
             " so it was not reopened — nothing was sent"
         )
+    start_task_attempt(
+        engine,
+        row.task_id,
+        delegation_id=intent.delegation_id,
+        plan_item_id=intent.plan_item_id or None,
+        prompt=prompt,
+    )
     cwd = os.getcwd()
     servers = get_session_mcp_servers(engine, cell.session_id)
     driver = SubagentDriver()
@@ -582,6 +812,8 @@ async def task_send(
         await driver.start(cwd, model=model or row.model, **child_config())
         await driver.resume_session(sub, cwd, mcp_servers=servers)
     except Exception as e:
+        finish_task_attempt(engine, row.task_id, intent.attempt, status="failed", result=str(e))
+        await _release(hooks, intent, reservation, f"re-attach failed: {e}")
         finish_task(
             engine,
             row.task_id,
@@ -595,6 +827,7 @@ async def task_send(
         raise TaskError(
             f"{row.task_id}: re-attach to {sub} failed: {type(e).__name__}: {e}"
         ) from e
+    set_attempt_sub_session(engine, row.task_id, intent.attempt, sub)
     live = _arm(
         engine,
         task_id=row.task_id,
@@ -604,6 +837,7 @@ async def task_send(
         kind=row.kind,
         driver=driver,
         prompt=prompt,
+        intent=intent,
     )
     if not wait:
         return _snapshot(live)
@@ -721,6 +955,11 @@ async def task_read(ref: str | None = None) -> TaskResult | TaskListResult:
         # Only the listing needs an owner: a named task carries its own, and
         # demanding identity to look at one would refuse a plain-Python caller
         # that pointed the rail at a database and nothing else.
-        rows = owner_tasks(engine, _cell().session_id)
+        session_id = _cell().session_id
+        await _maybe_reconcile(engine, session_id)
+        rows = owner_tasks(engine, session_id)
         return TaskListResult(tasks=[_from_row(row) for row in rows])
-    return _from_row(_resolve(engine, ref))
+    row = _resolve(engine, ref)
+    await _maybe_reconcile(engine, row.owner_session)
+    attempts = [attempt_dict(a) for a in task_attempts(engine, row.task_id)]
+    return _from_row(row, attempts=attempts)
