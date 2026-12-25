@@ -89,27 +89,30 @@ ABANDON_RETRY_S = 0.5
 #: ``loop.add_signal_handler`` sets it now, and ipykernel uses plain
 #: ``signal.signal``). Without a wakeup fd, a SIGINT delivered to any of the
 #: kernel's ~10 non-main threads sets the C-level tripped flag but never wakes
-#: the main thread's epoll — the Python handler (and ipykernel's
+#: the main thread's selector — the Python handler (and ipykernel's
 #: SIGINT→cancel-coroutine bridge) stays dormant until the loop's next
 #: scheduled wake, which for ``await asyncio.sleep(60)`` is a minute away.
 #: Sync cells looked fine only because their KeyboardInterrupt path tolerates
-#: the delay differently; async cells survived every interrupt. A pipe the
-#: main loop watches, registered as the wakeup fd, makes ANY thread's signal
-#: delivery wake the loop immediately. The fds are stashed on ``sys`` so they
-#: outlive this cell and are never GC-closed.
+#: the delay differently; async cells survived every interrupt. A socketpair
+#: the main loop watches, registered as the wakeup fd, makes ANY thread's
+#: signal delivery wake the loop immediately. A socket rather than a pipe
+#: because on Windows ipykernel runs a selector loop, whose ``select()``
+#: accepts only sockets. The fds are stashed on ``sys`` so they outlive this
+#: cell and are never GC-closed.
 _SIGINT_WAKEUP_CELL = """\
 def _crow_arm_sigint_wakeup():
-    import asyncio, os, signal, sys
-    r, w = os.pipe()
-    os.set_blocking(r, False)
-    os.set_blocking(w, False)
+    import asyncio, signal, socket, sys
+    r, w = socket.socketpair()
+    r.setblocking(False)
+    w.setblocking(False)
     def drain():
         try:
-            os.read(r, 65536)
+            while r.recv(65536):
+                pass
         except BlockingIOError:
             pass
-    asyncio.get_running_loop().add_reader(r, drain)
-    signal.set_wakeup_fd(w)
+    asyncio.get_running_loop().add_reader(r.fileno(), drain)
+    signal.set_wakeup_fd(w.fileno())
     sys._crow_sigint_wakeup = (r, w)
 _crow_arm_sigint_wakeup()
 del _crow_arm_sigint_wakeup

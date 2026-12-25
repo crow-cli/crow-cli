@@ -44,8 +44,12 @@ async def main():
             try:
                 await requests(send)
             finally:
-                proc.terminate()
-                await asyncio.wait_for(proc.wait(), 15)
+                proc.stdin.close()
+                try:
+                    await asyncio.wait_for(proc.wait(), 10)
+                except asyncio.TimeoutError:
+                    proc.terminate()
+                    await asyncio.wait_for(proc.wait(), 15)
 
         def request(id, method, params):
             return {'jsonrpc': '2.0', 'id': id, 'method': method, 'params': params}
