@@ -230,6 +230,21 @@ async def test_gate_merges_accepted_data_from_every_extension():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("context", [{"id": 1}, {}])
+async def test_gate_preserves_reservation_context(context):
+    async def reserve(intent):
+        return Outcome.accepted(context=context)
+
+    mod = fake_module(
+        "fake_ext_unit_reserve",
+        kernel_hooks=lambda s: KernelHooks(task_reserve=reserve),
+    )
+    hooks = merge_kernel_hooks(load_kernel_extensions({"a": {"module": mod.__name__}}))
+    outcome = await hooks.task_reserve(TaskIntent("s", None, "d", 1))
+    assert outcome.data == {"context": context}
+
+
+@pytest.mark.asyncio
 async def test_report_bookkeeping_runs_all_and_acks_only_when_all_accept():
     seen = []
 

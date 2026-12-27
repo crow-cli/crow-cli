@@ -324,7 +324,7 @@ def _all_ack(hooks: list[Any]) -> Optional[Callable[..., Awaitable[Outcome]]]:
     return composite
 
 
-def _gate(hooks: list[Any]) -> Optional[Callable[..., Awaitable[Outcome]]]:
+def _gate(hooks: list[Any], *, context: bool = False) -> Optional[Callable[..., Awaitable[Outcome]]]:
     """First non-accepted outcome wins (fail closed); accepted data merges."""
     if not hooks:
         return None
@@ -339,9 +339,8 @@ def _gate(hooks: list[Any]) -> Optional[Callable[..., Awaitable[Outcome]]]:
             if outcome.status != "accepted":
                 return outcome
             merged.update(outcome.data)
-            context = merged.pop("context", None)
-            if context:
-                parts.append(str(context))
+            if context and (text := merged.pop("context", None)):
+                parts.append(str(text))
         if parts:
             merged["context"] = "\n\n".join(parts)
         return Outcome.accepted(**merged)
@@ -395,8 +394,8 @@ def merge_kernel_hooks(loaded: dict[str, LoadedExtension]) -> KernelHooks:
 
     return KernelHooks(
         task_reserve=_gate(hooks_for("task_reserve")),
-        task_bound=_gate(hooks_for("task_bound")),
-        task_check=_gate(hooks_for("task_check")),
+        task_bound=_gate(hooks_for("task_bound"), context=True),
+        task_check=_gate(hooks_for("task_check"), context=True),
         task_release=_all_reported(hooks_for("task_release")),
         task_report=_all_reported(hooks_for("task_report")),
         task_reconcile=_all_reported(hooks_for("task_reconcile")),
