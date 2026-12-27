@@ -558,6 +558,7 @@ async def test_todo_show_renders_the_issue_and_comments(settings, monkeypatch):
         "issue": {
             "ref": "kg22",
             "title": "Wire hooks",
+            "revision": 7,
             "status": "open",
             "owner": "thomas",
             "body": "the body",
@@ -572,6 +573,8 @@ async def test_todo_show_renders_the_issue_and_comments(settings, monkeypatch):
     tools = kata_mod.kernel_tools(settings)
     result = await tools["todo_show"]("kg22")
     assert "kg22: Wire hooks" in result.text
+    assert result.revision == 7
+    assert "revision: 7" in result.text
     assert "owner: thomas" in result.text
     assert "the body" in result.text
     assert "[ ] A Write [ ] extra continuation" in result.text
@@ -695,21 +698,33 @@ async def test_handoff_reads_current_steps_only_when_requested(settings, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_todo_check_updates_by_id_and_surfaces_missing_tool(settings, monkeypatch):
+async def test_todo_check_validates_before_calling_kata(settings, monkeypatch):
     log = []
-    responses = {"kata_checklist": {}}
-    monkeypatch.setattr(kata_mod, "_call", fake_call(responses, log))
+    monkeypatch.setattr(kata_mod, "_call", fake_call({}, log))
     check = kata_mod.kernel_tools(settings)["todo_check"]
+    with pytest.raises(TypeError, match="revision"):
+        await check("kg22", "A")
+    for revision in (None, True, False, 0, -1, 1.5, "7"):
+        with pytest.raises(KataError, match="revision"):
+            await check("kg22", "A", revision=revision)
     with pytest.raises(KataError, match="done must be a bool"):
-        await check("kg22", "A", done="false")
+        await check("kg22", "A", revision=7, done="false")
     assert log == []
 
-    await check("kg22", "A")
-    await check("kg22", "A", done=False)
+
+@pytest.mark.asyncio
+async def test_todo_check_updates_by_id_and_surfaces_missing_tool(settings, monkeypatch):
+    log = []
+    responses = {"kata_checklist": {"issue": {"revision": 9}}}
+    monkeypatch.setattr(kata_mod, "_call", fake_call(responses, log))
+    check = kata_mod.kernel_tools(settings)["todo_check"]
+    checked = await check("kg22", "A", revision=7)
+    assert checked.revision == 9
+    await check("kg22", "A", revision=checked.revision, done=False)
     assert log == [
-        ("kata_checklist", {"ref": "kg22", "action": action, "item_id": "A"})
-        for action in ("done", "undone")
+        ("kata_checklist", {"ref": "kg22", "action": action, "item_id": "A", "revision": rev})
+        for action, rev in (("done", 7), ("undone", 9))
     ]
     responses["kata_checklist"] = RuntimeError("unknown tool kata_checklist")
     with pytest.raises(KataError, match="unknown tool kata_checklist"):
-        await check("kg22", "A")
+        await check("kg22", "A", revision=9)

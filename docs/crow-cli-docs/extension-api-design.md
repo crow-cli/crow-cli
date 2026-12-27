@@ -388,8 +388,19 @@ The child gets the current checklist, even when empty, at launch and on every
 `task_send`. It reports finished IDs first because attempt comments keep only
 the first 1,500 characters. Use `task_read` for the full answer.
 
-Review the work, read the current list with `todo_show("kg22")`, then tick only
-the steps whose current text the work satisfies with `todo_check("kg22", item_id)`.
+Review the work against the list from `shown = await todo_show("kg22")`. Tick
+only steps whose current text the work satisfies. To tick one, run
+
+```python
+checked = await todo_check("kg22", item_id, revision=shown.revision)
+```
+
+`revision` is required, including when reopening a step. Both tools show the
+revision in their text and return it as `.revision`. To tick several steps from
+one review, pass each result's `.revision` to the next call. Kata refuses the
+change if the issue revision has changed from the one you pass. Reread with
+`todo_show` and review again before retrying.
+
 Reopen rejected steps with `done=False` and send findings to the same child with
 `task_send`. After resume, `todo_show` or `task_send` reads the latest list.
 

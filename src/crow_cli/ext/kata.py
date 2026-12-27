@@ -72,9 +72,10 @@ class KataError(ToolError):
 
 @dataclass
 class TodoResult(ToolResult):
-    """What a todo subtool returns: the text is the whole value."""
+    """Text from a todo subtool, with .revision set by todo_show and todo_check."""
 
     text: str
+    revision: int | None = None
     result_kind = "text"
 
     def acp_payload(self) -> dict:
@@ -212,8 +213,10 @@ def _render_plan(ready: list[dict], mine: list[dict], limit: int) -> str:
 
 _PLAN_CONTRACT = """Kata plan tools (execute-kernel subtools, call them like any other function):
   todo()                                  show ready items and the ones you own
-  todo_show(ref)                          one item with checklist and latest comments
-  todo_check(ref, item_id, done=True)     tick a step or reopen it with done=False
+  todo_show(ref)                          one item with revision, checklist and latest comments
+  todo_check(ref, item_id, *, revision, done=True)
+                                          tick a step or reopen it with done=False,
+                                          using the revision you reviewed
   todo_create(title, body="", priority=None)   create an item (priority 0-4)
   todo_claim(ref)                         take ownership of an item
   todo_comment(ref, body)                 add a comment to an item
@@ -226,10 +229,14 @@ is commented, and by default a completed task closes it as done. Tasks without
 plan_item_id run unattached.
 To review before closing, also pass kind="kata-handoff". The child gets the current
 checklist on launch and on each task_send. The issue stays open when it finishes.
-Review the work, read the current list with todo_show, then tick only the steps
-whose current text the work satisfies with todo_check (requires Kata with
-kata_checklist). Reopen rejected steps with done=False and send the findings to
-the same child with task_send. After a resume, read the latest list with todo_show.
+Review the work against the list from shown = await todo_show(ref). Tick only steps
+whose current text the work satisfies (requires Kata with kata_checklist). To tick one, run
+  checked = await todo_check(ref, item_id, revision=shown.revision)
+For the next step from the same review, pass checked.revision. Kata refuses the change
+if the issue revision has changed from the one you pass. Reread with todo_show and
+review again before retrying.
+Reopen rejected steps with done=False and send the findings to the same child with
+task_send. After a resume, read the latest list with todo_show.
 Once verified, close with todo_close."""
 
 
@@ -548,7 +555,7 @@ def kernel_tools(settings: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         return await _guarded("todo", run)
 
     async def todo_show(ref: str) -> TodoResult:
-        """Show one Kata item with its checklist and latest comments.
+        """Show one Kata item with its revision, checklist and latest comments.
 
         Args:
             ref: the issue ref (e.g. "kg22") or qualified ref ("crow-play#kg22").
@@ -561,18 +568,18 @@ def kernel_tools(settings: Optional[dict[str, Any]] = None) -> dict[str, Any]:
                 f"status: {issue.get('status', '?')}"
                 f"  owner: {issue.get('owner') or 'unowned'}"
                 + (f"  priority: {issue.get('priority')}" if issue.get("priority") is not None else ""),
+                f"revision: {issue.get('revision')}",
             ]
             if issue.get("body"):
                 lines.extend(["", str(issue["body"])])
             if steps := _checklist(issue):
                 lines.extend(["", "Checklist:", *steps])
-            comments = issue.get("comments") or []
-            if comments:
+            if comments := issue.get("comments") or []:
                 lines.extend(["", "comments:"])
                 for c in comments[-10:]:
                     body = "\n    ".join(c.get("body", "").splitlines())
                     lines.append(f"  [{c.get('author', '?')}] {body}")
-            return TodoResult(text="\n".join(lines))
+            return TodoResult(text="\n".join(lines), revision=issue.get("revision"))
 
         return await _guarded("todo_show", run)
 
@@ -634,16 +641,16 @@ def kernel_tools(settings: Optional[dict[str, Any]] = None) -> dict[str, Any]:
 
         return await _guarded("todo_comment", run)
 
-    async def todo_check(ref: str, item_id: str, done: bool = True) -> TodoResult:
-        """Mark a checklist step done or reopen it by full ID from todo_show."""
+    async def todo_check(ref: str, item_id: str, *, revision: int, done: bool = True) -> TodoResult:
+        """Tick or reopen a step by full ID. On revision conflict, reread and review."""
         async def run() -> TodoResult:
-            if not isinstance(done, bool):
-                raise KataError("todo_check: done must be a bool")
+            if not isinstance(done, bool) or type(revision) is not int or revision < 1:
+                raise KataError("todo_check: done must be a bool, revision a positive int")
             action = "done" if done else "undone"
-            await _call(
-                s, "kata_checklist", {"ref": ref, "item_id": item_id, "action": action}
-            )
-            return TodoResult(text=f"{ref}: {item_id} {action}")
+            args = {"ref": ref, "item_id": item_id, "action": action, "revision": revision}
+            data = await _call(s, "kata_checklist", args)
+            new = (data.get("issue") or {}).get("revision")
+            return TodoResult(text=f"{ref}: {item_id} {action} (revision {new})", revision=new)
 
         return await _guarded("todo_check", run)
 

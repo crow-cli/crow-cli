@@ -290,6 +290,7 @@ async def test_a_live_agent_uses_the_kata_plan_and_closes_an_issue(tmp_path):
 async def test_checklist_handoff_across_kernel_restart(tmp_path, monkeypatch):
     """A scripted child and real Kata, with no provider or user configuration."""
     from crow_cli.ext import kernel
+    from crow_cli.ext.kata import KataError
     from crow_cli.memory.reads import list_agents, load_agent_messages
     from crow_cli.tools.task_tool import task, task_send
 
@@ -334,8 +335,12 @@ async def test_checklist_handoff_across_kernel_restart(tmp_path, monkeypatch):
     async def finish(answer, expected):
         reported = answer.result.splitlines()[0].split()
         assert reported == expected
+        reviewed = await tools["todo_show"](ref)
+        revision = reviewed.revision
         for item_id in reported:
-            await tools["todo_check"](ref, item_id)
+            assert f"[ ] {item_id} {labels[ids.index(item_id)]}" in reviewed.text
+            updated = await tools["todo_check"](ref, item_id, revision=revision)
+            revision = updated.revision
 
     await run_cmd(["git", "init", "-q"], workspace, dict(os.environ))
     try:
@@ -360,6 +365,14 @@ async def test_checklist_handoff_across_kernel_restart(tmp_path, monkeypatch):
             assert ref in prompt
             for item_id, label in zip(ids, labels):
                 assert f"[ ] {item_id} {label}" in prompt
+            reviewed = await tools["todo_show"](ref)
+            assert f"[ ] {ids[0]} {labels[0]}" in reviewed.text
+            await cli("checklist", "rename", ref, ids[0], "Verify unrelated invoice")
+            with pytest.raises(KataError, match="revision_conflict"):
+                await tools["todo_check"](ref, ids[0], revision=reviewed.revision)
+            renamed = (await show())["issue"]["metadata"]["checklist"]
+            assert renamed == [dict(steps[0], text="Verify unrelated invoice"), *steps[1:]]
+            await cli("checklist", "rename", ref, ids[0], labels[0])
             await finish(first, ids[:2])
             after = (await show())["issue"]
             assert after["status"] == "open"
