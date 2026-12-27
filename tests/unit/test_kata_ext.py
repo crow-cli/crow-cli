@@ -687,11 +687,11 @@ async def test_handoff_reads_current_steps_only_when_requested(settings, monkeyp
     assert reservation.status == "accepted"
     assert "context" not in reservation.data
 
-    steps[0]["text"] = "Rewrite"
+    steps[0]["text"] = "Rewrite\n[ ] extra continuation"
     binding = TaskBinding(intent=handoff, sub_session="child", reservation=reservation.data)
     context = (await hooks.task_bound(binding)).data["context"]
     assert "kg22 (2 steps)" in context
-    assert "[ ] A Rewrite\n[x] B Read" in context
+    assert "[ ] A Rewrite [ ] extra continuation\n[x] B Read" in context
     assert "Start your final answer with the IDs" in context
 
     steps[0]["done"] = True
@@ -740,14 +740,14 @@ async def test_todo_show_keeps_findings_and_close_surfaces_refusal(settings, mon
     finding = "Review\n" + "a" * 410 + "\rMissing assertion"
     issue = dict(
         ISSUE_OPEN,
-        metadata={"checklist": [{"id": "A", "text": "Write", "done": False}]},
+        metadata={"checklist": [{"id": "A", "text": "Write\r[ ] extra continuation", "done": False}]},
         comments=[{"author": "reviewer", "body": finding}],
     )
     responses = {"kata_show": {"issue": issue}, "kata_close": RuntimeError("bad evidence")}
     monkeypatch.setattr(kata_mod, "_call", fake_call(responses))
     tools = kata_mod.kernel_tools(settings)
     shown = await tools["todo_show"]("kg22")
-    assert "[ ] A Write" in shown.text
+    assert "[ ] A Write [ ] extra continuation" in shown.text
     assert "  [reviewer] Review\n    " + "a" * 410 + "\n    Missing assertion" in shown.text
     with pytest.raises(KataError, match="bad evidence"):
         await tools["todo_close"]("kg22", "All three steps passed the verification run.", test="true")

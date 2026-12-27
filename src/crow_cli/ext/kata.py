@@ -172,7 +172,7 @@ def _issue_line(issue: dict[str, Any]) -> str:
 def _checklist(issue: dict[str, Any]) -> list[str]:
     steps = (issue.get("metadata") or {}).get("checklist") or []
     return [
-        f"[{'x' if step.get('done') else ' '}] {step['id']} {step['text']}"
+        f"[{'x' if step.get('done') else ' '}] {step['id']} {' '.join(step['text'].splitlines())}"
         for step in steps
     ]
 
