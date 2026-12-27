@@ -134,6 +134,7 @@ class LiveTask:
     bus: str
     driver: SubagentDriver
     prompt: str
+    context: str = ""
     intent: TaskIntent | None = None
     watcher: asyncio.Task | None = None
     poked: bool = False
@@ -352,6 +353,7 @@ def _arm(
     kind: str,
     driver: SubagentDriver,
     prompt: str,
+    context: str = "",
     intent: TaskIntent | None = None,
 ) -> LiveTask:
     """Hand a started child to a background watcher and return its handle.
@@ -370,6 +372,7 @@ def _arm(
         bus=redis_url(),
         driver=driver,
         prompt=prompt,
+        context=context,
         intent=intent,
     )
     _live()[sub] = live
@@ -389,7 +392,10 @@ async def _watch(engine, live: LiveTask) -> None:
     try:
         status, result = "completed", None
         try:
-            stop = await live.driver.prompt(live.sub, live.prompt)
+            prompt = live.prompt
+            if live.context:
+                prompt += "\n\n" + live.context
+            stop = await live.driver.prompt(live.sub, prompt)
             if stop == "cancelled":
                 status = "cancelled"
         except Exception as e:  # driver/transport failure, or a dead child
@@ -701,6 +707,7 @@ async def task(
         kind=kind,
         driver=driver,
         prompt=prompt,
+        context=reservation.get("context", ""),
         intent=intent,
     )
     if not wait:
@@ -837,6 +844,7 @@ async def task_send(
         kind=row.kind,
         driver=driver,
         prompt=prompt,
+        context=reservation.get("context", ""),
         intent=intent,
     )
     if not wait:

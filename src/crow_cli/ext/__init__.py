@@ -186,7 +186,9 @@ class KernelHooks:
     """Hooks called in the execute kernel around the ``task`` subtool.
 
     ``task_reserve`` / ``task_bound`` / ``task_check`` are gates: anything but
-    ``accepted`` fails closed. ``task_release`` / ``task_report`` /
+    ``accepted`` fails closed. Accepted ``task_reserve`` and ``task_check`` data
+    may include a ``context`` string appended only to that turn's child prompt.
+    ``task_release`` / ``task_report`` /
     ``task_reconcile`` are bookkeeping: their outcome is recorded, never
     allowed to affect delivery of the task's answer.
     """

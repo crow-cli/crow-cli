@@ -25,10 +25,15 @@ gates the `task` subtool's lifecycle:
   the item's metadata once the child session exists.
 * ``task_check``    — re-check the item is still open and ours on ``task_send``.
 * ``task_release``  — hand the claim back when a launch fails.
-* ``task_report``   — comment the outcome; on success close the item as done
+* ``task_report``   — comment the outcome; by default close on success
   with the crow delegation as external evidence (idempotency keys keyed on
   delegation+attempt so replay is safe).
 * ``task_reconcile`` — replay terminal attempts whose report was never acked.
+
+For ``kind="kata-handoff"``, reserve and check send the current checklist to
+the child. Reports only comment, including on replay. The lead checks reported
+IDs, reviews the work, reopens rejected steps and sends findings via
+``task_send`` before closing with ``todo_close``. Use ``todo_show`` after resume.
 
 Every call opens one ``kata mcp serve`` over stdio (`fastmcp.Client`); the
 binary, actor, project, workspace and extra env come from the settings.
@@ -165,6 +170,28 @@ def _issue_line(issue: dict[str, Any]) -> str:
     return f"  {ref}  {title}  ({', '.join(extra)})"
 
 
+def _checklist(issue: dict[str, Any]) -> list[str]:
+    steps = (issue.get("metadata") or {}).get("checklist") or []
+    return [
+        f"[{'x' if step.get('done') else ' '}] {step['id']} {step['text']}"
+        for step in steps
+    ]
+
+
+def _handoff_context(intent: TaskIntent, issue: dict[str, Any]) -> dict[str, str]:
+    if intent.kind != "kata-handoff":
+        return {}
+    steps = _checklist(issue)
+    if not steps:
+        return {}
+    lines = [
+        f"Kata checklist for {intent.plan_item_id}:",
+        *steps,
+        "Please end your answer with the IDs of the steps you finished.",
+    ]
+    return {"context": "\n".join(lines)}
+
+
 def _render_plan(ready: list[dict], mine: list[dict], limit: int) -> str:
     lines: list[str] = []
     if ready:
@@ -182,7 +209,8 @@ def _render_plan(ready: list[dict], mine: list[dict], limit: int) -> str:
 
 _PLAN_CONTRACT = """Kata plan tools (execute-kernel subtools, call them like any other function):
   todo()                                  show ready items and the ones you own
-  todo_show(ref)                          one item with its latest comments
+  todo_show(ref)                          one item with checklist and latest comments
+  todo_check(ref, item_id, done=True)     tick a step or reopen it with done=False
   todo_create(title, body="", priority=None)   create an item (priority 0-4)
   todo_claim(ref)                         take ownership of an item
   todo_comment(ref, body)                 add a comment to an item
@@ -191,8 +219,13 @@ _PLAN_CONTRACT = """Kata plan tools (execute-kernel subtools, call them like any
                                           wontfix needs message >= 60 chars
 Pass plan_item_id="<ref>" to task(...) to run a subagent on an item: the item is
 claimed before the child starts, the child session is recorded on it, the outcome
-is commented, and a completed task closes it as done. Tasks without plan_item_id
-run unattached."""
+is commented, and by default a completed task closes it as done. Tasks without
+plan_item_id run unattached.
+For review, pass kind="kata-handoff" too. Each attempt gets the current checklist
+and leaves the issue open. Tick IDs from the child's answer with todo_check
+(requires Kata with kata_checklist). Review, reopen rejected steps and send the
+finding via task_send. After resume use todo_show for the latest list. Finish
+with todo_close after verification."""
 
 
 async def _plan_context(s: KataSettings) -> str:
@@ -320,6 +353,7 @@ def kernel_hooks(settings: Optional[dict[str, Any]] = None) -> KernelHooks:
             item=ref,
             owner=claimed_issue.get("owner") or issue.get("owner") or "",
             claimed=bool(claimed.get("changed")),
+            **_handoff_context(intent, issue),
         )
 
     async def task_bound(binding: TaskBinding) -> Outcome:
@@ -360,7 +394,9 @@ def kernel_hooks(settings: Optional[dict[str, Any]] = None) -> KernelHooks:
         blocked = await _owner_ok(issue, ref)
         if blocked is not None:
             return blocked
-        return Outcome.accepted(item=ref, owner=issue.get("owner") or "")
+        return Outcome.accepted(
+            item=ref, owner=issue.get("owner") or "", **_handoff_context(intent, issue)
+        )
 
     async def task_release(release: TaskRelease) -> Outcome:
         ref = release.intent.plan_item_id
@@ -407,7 +443,7 @@ def kernel_hooks(settings: Optional[dict[str, Any]] = None) -> KernelHooks:
                 f"kata_comment failed: {type(exc).__name__}: {exc}"
             )
         note = "commented"
-        if report.status == "completed":
+        if report.status == "completed" and intent.kind != "kata-handoff":
             message = excerpt
             if len(message) < 40:
                 message = (
@@ -506,7 +542,7 @@ def kernel_tools(settings: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         return await _guarded("todo", run)
 
     async def todo_show(ref: str) -> TodoResult:
-        """Show one Kata item with its latest comments.
+        """Show one Kata item with its checklist and latest comments.
 
         Args:
             ref: the issue ref (e.g. "kg22") or qualified ref ("crow-play#kg22").
@@ -522,12 +558,13 @@ def kernel_tools(settings: Optional[dict[str, Any]] = None) -> dict[str, Any]:
             ]
             if issue.get("body"):
                 lines.extend(["", str(issue["body"])])
+            if steps := _checklist(issue):
+                lines.extend(["", "Checklist:", *steps])
             comments = issue.get("comments") or []
             if comments:
                 lines.extend(["", "comments:"])
                 for c in comments[-10:]:
-                    body = " ".join(str(c.get("body", "")).split())
-                    lines.append(f"  [{c.get('author', '?')}] {body[:400]}")
+                    lines.append(f"  [{c.get('author', '?')}] {c.get('body', '')}")
             return TodoResult(text="\n".join(lines))
 
         return await _guarded("todo_show", run)
@@ -589,6 +626,17 @@ def kernel_tools(settings: Optional[dict[str, Any]] = None) -> dict[str, Any]:
             return TodoResult(text=f"commented on {ref}")
 
         return await _guarded("todo_comment", run)
+
+    async def todo_check(ref: str, item_id: str, done: bool = True) -> TodoResult:
+        """Mark a checklist step done or reopen it by full ID from todo_show."""
+        async def run() -> TodoResult:
+            action = "done" if done else "undone"
+            await _call(
+                s, "kata_checklist", {"ref": ref, "item_id": item_id, "action": action}
+            )
+            return TodoResult(text=f"{ref}: {item_id} {action}")
+
+        return await _guarded("todo_check", run)
 
     async def todo_close(
         ref: str,
@@ -654,5 +702,6 @@ def kernel_tools(settings: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         "todo_create": subtool(tool="todo_create")(todo_create),
         "todo_claim": subtool(tool="todo_claim")(todo_claim),
         "todo_comment": subtool(tool="todo_comment")(todo_comment),
+        "todo_check": subtool(tool="todo_check")(todo_check),
         "todo_close": subtool(tool="todo_close")(todo_close),
     }

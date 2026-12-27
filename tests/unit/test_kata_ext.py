@@ -650,3 +650,89 @@ async def test_todo_subtools_record_into_the_subtool_register(settings, monkeypa
     assert entries[0].status == "completed"
     assert entries[0].result_kind == "text"
     clear()
+
+
+@pytest.mark.asyncio
+async def test_completed_handoff_allows_another_attempt(settings, monkeypatch):
+    log = []
+    responses = {"kata_comment": {}, "kata_show": {"issue": ISSUE_OPEN}}
+    monkeypatch.setattr(kata_mod, "_call", fake_call(responses, log))
+    hooks = kata_mod.kernel_hooks(settings)
+    report = TaskReport(
+        intent=intent(kind="kata-handoff"), sub_session="child",
+        status="completed", result="Finished step A",
+    )
+    assert (await hooks.task_report(report)).status == "accepted"
+    retry = await hooks.task_check(intent(kind="kata-handoff", attempt=2))
+    assert retry.status == "accepted"
+    assert [name for name, _ in log] == ["kata_comment", "kata_show"]
+
+
+@pytest.mark.asyncio
+async def test_handoff_replay_only_comments(settings, monkeypatch):
+    log = []
+    monkeypatch.setattr(kata_mod, "_call", fake_call({"kata_comment": {}}, log))
+    hooks = kata_mod.kernel_hooks(settings)
+    entry = dict(vars(intent(kind="kata-handoff")), status="completed", result="Done")
+    outcome = await hooks.task_reconcile(ReconcileBatch(open=[], unreported=[entry]))
+    assert outcome.status == "accepted"
+    assert [name for name, _ in log] == ["kata_comment"]
+
+
+@pytest.mark.asyncio
+async def test_handoff_reads_current_steps_only_when_requested(settings, monkeypatch):
+    steps = [
+        {"id": "A", "text": "Write", "done": False},
+        {"id": "B", "text": "Read", "done": True},
+    ]
+    issue = dict(ISSUE_OPEN, metadata={"checklist": steps})
+    responses = {"kata_show": {"issue": issue}, "kata_claim": {}}
+    monkeypatch.setattr(kata_mod, "_call", fake_call(responses))
+    hooks = kata_mod.kernel_hooks(settings)
+    handoff = intent(kind="kata-handoff")
+    for gate in (hooks.task_reserve, hooks.task_check):
+        assert "context" not in (await gate(intent())).data
+        context = (await gate(handoff)).data["context"]
+        assert "kg22" in context
+        assert "[ ] A Write\n[x] B Read" in context
+        assert "end your answer with the IDs" in context
+    steps[0]["done"] = True
+    assert "[x] A Write" in (await hooks.task_check(handoff)).data["context"]
+    issue.pop("metadata")
+    for gate in (hooks.task_reserve, hooks.task_check):
+        assert "context" not in (await gate(handoff)).data
+
+
+@pytest.mark.asyncio
+async def test_todo_check_updates_by_id_and_surfaces_missing_tool(settings, monkeypatch):
+    log = []
+    responses = {"kata_checklist": {}}
+    monkeypatch.setattr(kata_mod, "_call", fake_call(responses, log))
+    check = kata_mod.kernel_tools(settings)["todo_check"]
+    await check("kg22", "A")
+    await check("kg22", "A", done=False)
+    assert log == [
+        ("kata_checklist", {"ref": "kg22", "action": action, "item_id": "A"})
+        for action in ("done", "undone")
+    ]
+    responses["kata_checklist"] = RuntimeError("unknown tool kata_checklist")
+    with pytest.raises(KataError, match="unknown tool kata_checklist"):
+        await check("kg22", "A")
+
+
+@pytest.mark.asyncio
+async def test_todo_show_keeps_findings_and_close_surfaces_refusal(settings, monkeypatch):
+    finding = "Review\n" + "a" * 410 + "\nMissing assertion"
+    issue = dict(
+        ISSUE_OPEN,
+        metadata={"checklist": [{"id": "A", "text": "Write", "done": False}]},
+        comments=[{"author": "reviewer", "body": finding}],
+    )
+    responses = {"kata_show": {"issue": issue}, "kata_close": RuntimeError("bad evidence")}
+    monkeypatch.setattr(kata_mod, "_call", fake_call(responses))
+    tools = kata_mod.kernel_tools(settings)
+    shown = await tools["todo_show"]("kg22")
+    assert "[ ] A Write" in shown.text
+    assert finding in shown.text
+    with pytest.raises(KataError, match="bad evidence"):
+        await tools["todo_close"]("kg22", "All three steps passed the verification run.", test="true")

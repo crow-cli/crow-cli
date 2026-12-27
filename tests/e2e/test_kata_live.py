@@ -1,4 +1,4 @@
-"""Live Kata integration end to end: real provider, real agent, real daemon.
+"""Live Kata integration with a real daemon and either a model or scripted child.
 
 The point of this file is not Kata's correctness (``tests/unit/test_kata_ext.py``
 covers the decisions against a scripted MCP client) — it is the LLM-facing
@@ -6,9 +6,8 @@ half: given ONLY the extension context the prompt template renders and the
 kernel subtools the extension binds, can a real model discover the plan, claim
 an issue, comment, and close it with the evidence Kata demands?
 
-Optional by construction: skipped when the ``kata`` binary is not installed or
-no live model is configured. When it does run it asserts on Kata's own state
-(``kata show --json``), not on anything the model said.
+Both tests inspect Kata's own state with ``kata show --json``. The provider
+test needs a live model. The scripted handoff only needs Kata with checklists.
 """
 
 from __future__ import annotations
@@ -286,3 +285,121 @@ async def test_a_live_agent_uses_the_kata_plan_and_closes_an_issue(tmp_path):
             await run_cmd([kata, "daemon", "stop"], workspace, env, timeout=30)
         except Exception:
             pass
+
+
+async def test_checklist_handoff_across_kernel_restart(tmp_path, monkeypatch):
+    """A scripted child and real Kata, with no provider or user configuration."""
+    from crow_cli.ext import kernel
+    from crow_cli.memory.reads import list_agents, load_agent_messages
+    from crow_cli.tools.task_tool import task, task_send
+
+    found = shutil.which("kata")
+    if not found:
+        pytest.skip("kata binary not installed")
+    kata = Path(found).resolve()
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    for key in list(os.environ):
+        if key not in {"PATH", "SYSTEMROOT", "WINDIR", "LANG", "TMPDIR"}:
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("KATA_HOME", str(tmp_path / "kata-home"))
+    monkeypatch.chdir(workspace)
+
+    async def cli(*args):
+        return await run_cmd([kata, *args], workspace, dict(os.environ))
+
+    if "checklist" not in await cli("--help"):
+        pytest.skip("kata lacks checklist support")
+
+    from tests.integration.test_agent2_task_subtool import in_kernel
+
+    project = "crow-checklist"
+    settings = {
+        "command": str(kata),
+        "workspace": str(workspace),
+        "actor": "lead",
+        "project": project,
+    }
+    extensions = {"kata": {"module": "crow_cli.ext.kata", "settings": settings}}
+    tools = {}
+
+    async def show():
+        return json.loads(await cli("show", ref, "--json"))
+
+    def child_prompt(engine, session_id):
+        child = list_agents(engine, session_id=session_id)[-1]
+        return load_agent_messages(engine, child)[0]["content"]
+
+    async def finish(answer, expected):
+        reported = answer.result.split("Finished: ")[-1].split()
+        assert reported == expected
+        for item_id in reported:
+            await tools["todo_check"](ref, item_id)
+
+    await run_cmd(["git", "init", "-q"], workspace, dict(os.environ))
+    try:
+        await cli("init", "--project", project, "--agent")
+        created = json.loads(await cli("create", "Verify the export", "--json"))
+        ref = created["issue"]["short_id"]
+        labels = ["Check headers", "Count rows", "Verify totals"]
+        for label in labels:
+            await cli("checklist", "add", ref, label)
+        steps = (await show())["issue"]["metadata"]["checklist"]
+        ids = [step["id"] for step in steps]
+        assert len(set(ids)) == len(ids) == 3
+
+        async with in_kernel(tmp_path, monkeypatch) as (engine, _):
+            kernel.activate(extensions, tools)
+            first = await task(
+                "finish-two|Verify the export", kind="kata-handoff",
+                plan_item_id=ref, wait=True,
+            )
+            assert first.status == "completed", first.result
+            prompt = child_prompt(engine, first.session_id)
+            assert ref in prompt
+            for item_id, label in zip(ids, labels):
+                assert f"[ ] {item_id} {label}" in prompt
+            await finish(first, ids[:2])
+            progress = await tools["todo_show"](ref)
+            assert f"[x] {ids[0]}" in progress.text
+            after = (await show())["issue"]
+            assert after["status"] == "open"
+            assert [s["done"] for s in after["metadata"]["checklist"]] == [True, True, False]
+        kernel.activate(None, {})
+        await cli("checklist", "undone", ref, ids[0])
+
+        async with in_kernel(tmp_path, monkeypatch) as (engine, _):
+            kernel.activate(extensions, tools)
+            current = await tools["todo_show"](ref)
+            second = await task_send(
+                first.task_id, "finish-two|Review found a missing header. Retry.", wait=True
+            )
+            assert second.status == "completed", second.result
+            assert second.session_id == first.session_id
+            prompt = child_prompt(engine, second.session_id)
+            assert "missing header" in prompt
+            for mark, item_id, label in zip(" x ", ids, labels):
+                line = f"[{mark}] {item_id} {label}"
+                assert line in current.text
+                assert line in prompt
+            await finish(second, [ids[0], ids[2]])
+            final = await show()
+            assert final["issue"]["status"] == "open"
+            assert final["issue"]["metadata"]["checklist"] == [
+                dict(step, done=True) for step in steps
+            ]
+            reviewed = await tools["todo_show"](ref)
+            assert "missing header" in reviewed.text
+            comments = [c["body"] for c in final["comments"]]
+            assert len(comments) == 2
+            for n in (1, 2):
+                assert any(f"attempt {n} completed" in body for body in comments)
+            await tools["todo_close"](
+                ref, "Verified export headers, row count and totals after review.",
+                test=f"kata show {ref} --json",
+            )
+            assert (await show())["issue"]["status"] == "closed"
+    finally:
+        kernel.activate(None, {})
+        await cli("daemon", "stop")

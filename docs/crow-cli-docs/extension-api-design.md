@@ -315,6 +315,10 @@ _arm -> _watch -> prompt -> finish_task + attempt terminal -> task_report -> ack
 ```
 
 `task()` gains `plan_item_id: str | None = None`; no other arg changes.
+An accepted `task_reserve` or `task_check` may return a `context` string in
+`Outcome.data`. Crow appends it when sending that turn to the child. Task and
+attempt prompts and the result's `.prompt` keep the lead's original text.
+
 `task_send` does the same from `task_check` and `attempt + 1`; it takes the
 `plan_item_id` and `delegation_id` from the row's latest attempt, not from the
 model.
@@ -374,6 +378,20 @@ The adapter owns every mapping to Kata: project binding, teammate identity,
 claims, retries, evidence checks, closing. Crow owns process, transcript,
 mailbox, attempts and the outbox. Kata decides when an issue is done; a refused
 close is shown, not swallowed.
+
+### Checklist handoffs
+
+Use `task(prompt, plan_item_id="kg22", kind="kata-handoff")` to leave the issue
+open for review. Each turn receives the latest checklist. Read finished IDs
+from the child's answer (mailbox, waited result or `task_read`). Each attempt
+posts a comment with up to 1,500 characters of the answer, including on replay.
+Tick steps with `todo_check("kg22", item_id)`. After review, reopen rejected
+steps with `done=False` and send findings to the same child with `task_send`.
+After resume, `todo_show("kg22")` reads the current list and recent comments.
+Close with `todo_close` and test evidence once verified.
+
+Ticking requires a Kata build with `kata_checklist` (on main at `b1daf951`,
+absent in v0.28.0). Ordinary tasks still attempt to close on completion.
 
 ## Out of scope / open questions
 
