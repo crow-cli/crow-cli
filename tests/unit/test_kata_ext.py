@@ -690,7 +690,7 @@ async def test_handoff_reads_current_steps_only_when_requested(settings, monkeyp
     steps[0]["text"] = "Rewrite"
     binding = TaskBinding(intent=handoff, sub_session="child", reservation=reservation.data)
     context = (await hooks.task_bound(binding)).data["context"]
-    assert "kg22" in context
+    assert "kg22 (2 steps)" in context
     assert "[ ] A Rewrite\n[x] B Read" in context
     assert "Start your final answer with the IDs" in context
 
@@ -699,9 +699,23 @@ async def test_handoff_reads_current_steps_only_when_requested(settings, monkeyp
     ordinary = TaskBinding(intent=intent(), sub_session="child")
     assert "context" not in (await hooks.task_bound(ordinary)).data
     assert "context" not in (await hooks.task_check(ordinary.intent)).data
+    steps.pop()
+    assert "(1 step)" in (await hooks.task_check(handoff)).data["context"]
+    steps.clear()
+    assert "(0 steps)" in (await hooks.task_check(handoff)).data["context"]
     issue.pop("metadata")
-    assert "context" not in (await hooks.task_bound(binding)).data
-    assert "context" not in (await hooks.task_check(handoff)).data
+    assert "(0 steps)" in (await hooks.task_bound(binding)).data["context"]
+    assert "(0 steps)" in (await hooks.task_check(handoff)).data["context"]
+
+
+@pytest.mark.asyncio
+async def test_todo_check_rejects_non_boolean_before_calling_kata(settings, monkeypatch):
+    log = []
+    monkeypatch.setattr(kata_mod, "_call", fake_call({"kata_checklist": {}}, log))
+    check = kata_mod.kernel_tools(settings)["todo_check"]
+    with pytest.raises(KataError, match="done must be a bool"):
+        await check("kg22", "A", done="false")
+    assert log == []
 
 
 @pytest.mark.asyncio
@@ -723,7 +737,7 @@ async def test_todo_check_updates_by_id_and_surfaces_missing_tool(settings, monk
 
 @pytest.mark.asyncio
 async def test_todo_show_keeps_findings_and_close_surfaces_refusal(settings, monkeypatch):
-    finding = "Review\n" + "a" * 410 + "\nMissing assertion"
+    finding = "Review\n" + "a" * 410 + "\rMissing assertion"
     issue = dict(
         ISSUE_OPEN,
         metadata={"checklist": [{"id": "A", "text": "Write", "done": False}]},
@@ -734,6 +748,6 @@ async def test_todo_show_keeps_findings_and_close_surfaces_refusal(settings, mon
     tools = kata_mod.kernel_tools(settings)
     shown = await tools["todo_show"]("kg22")
     assert "[ ] A Write" in shown.text
-    assert finding in shown.text
+    assert "  [reviewer] Review\n    " + "a" * 410 + "\n    Missing assertion" in shown.text
     with pytest.raises(KataError, match="bad evidence"):
         await tools["todo_close"]("kg22", "All three steps passed the verification run.", test="true")

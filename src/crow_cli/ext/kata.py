@@ -181,13 +181,17 @@ def _handoff_context(intent: TaskIntent, issue: dict[str, Any]) -> dict[str, str
     if intent.kind != "kata-handoff":
         return {}
     steps = _checklist(issue)
-    if not steps:
-        return {}
+    count = len(steps)
     lines = [
-        f"Kata checklist for {intent.plan_item_id}",
+        (
+            f"Current Kata checklist for {intent.plan_item_id} ({count} step{'s' if count != 1 else ''}). "
+            "This replaces any earlier list."
+        ),
         *steps,
-        'Start your final answer with the IDs of the steps you finished this turn, or "none". '
-        "Then summarize the work and any blockers. The lead updates the checklist and closes the issue.",
+        (
+            'Start your final answer with the IDs of the steps you finished this turn, or "none". '
+            "Then summarize the work and any blockers. The lead updates the checklist and closes the issue."
+        ),
     ]
     return {"context": "\n".join(lines)}
 
@@ -223,7 +227,8 @@ is commented, and by default a completed task closes it as done. Tasks without
 plan_item_id run unattached.
 To review before closing, also pass kind="kata-handoff". The child gets the current
 checklist on launch and on each task_send. The issue stays open when it finishes.
-Review the work, then tick accepted IDs with todo_check (requires Kata with
+Review the work, read the current list with todo_show, then tick only the steps
+whose current text the work satisfies with todo_check (requires Kata with
 kata_checklist). Reopen rejected steps with done=False and send the findings to
 the same child with task_send. After a resume, read the latest list with todo_show.
 Once verified, close with todo_close."""
@@ -566,7 +571,8 @@ def kernel_tools(settings: Optional[dict[str, Any]] = None) -> dict[str, Any]:
             if comments:
                 lines.extend(["", "comments:"])
                 for c in comments[-10:]:
-                    lines.append(f"  [{c.get('author', '?')}] {c.get('body', '')}")
+                    body = "\n    ".join(c.get("body", "").splitlines())
+                    lines.append(f"  [{c.get('author', '?')}] {body}")
             return TodoResult(text="\n".join(lines))
 
         return await _guarded("todo_show", run)
@@ -632,6 +638,8 @@ def kernel_tools(settings: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     async def todo_check(ref: str, item_id: str, done: bool = True) -> TodoResult:
         """Mark a checklist step done or reopen it by full ID from todo_show."""
         async def run() -> TodoResult:
+            if not isinstance(done, bool):
+                raise KataError("todo_check: done must be a bool")
             action = "done" if done else "undone"
             await _call(
                 s, "kata_checklist", {"ref": ref, "item_id": item_id, "action": action}
