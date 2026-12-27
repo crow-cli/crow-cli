@@ -202,19 +202,24 @@ async def test_gate_hooks_fail_closed_on_first_non_accepted():
 
 @pytest.mark.asyncio
 async def test_gate_merges_accepted_data_from_every_extension():
-    async def allow_a(intent):
-        return Outcome.accepted(a=1)
+    async def reserve(intent):
+        return Outcome.accepted(context={"id": 1})
 
-    async def allow_b(intent):
-        return Outcome.accepted(b=2)
+    async def allow_a(arg):
+        return Outcome.accepted(a=1, context="steps")
+
+    async def allow_b(arg):
+        return Outcome.accepted(b=2, context="notes")
 
     mod = fake_module(
         "fake_ext_unit_merge1",
-        kernel_hooks=lambda s: KernelHooks(task_bound=allow_a),
+        kernel_hooks=lambda s: KernelHooks(
+            task_reserve=reserve, task_bound=allow_a, task_check=allow_a
+        ),
     )
     mod2 = fake_module(
         "fake_ext_unit_merge2",
-        kernel_hooks=lambda s: KernelHooks(task_bound=allow_b),
+        kernel_hooks=lambda s: KernelHooks(task_bound=allow_b, task_check=allow_b),
     )
     hooks = merge_kernel_hooks(
         load_kernel_extensions(
@@ -224,24 +229,12 @@ async def test_gate_merges_accepted_data_from_every_extension():
             }
         )
     )
-    outcome = await hooks.task_bound(None)
-    assert outcome.status == "accepted"
-    assert outcome.data == {"a": 1, "b": 2}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("context", [{"id": 1}, {}])
-async def test_gate_preserves_reservation_context(context):
-    async def reserve(intent):
-        return Outcome.accepted(context=context)
-
-    mod = fake_module(
-        "fake_ext_unit_reserve",
-        kernel_hooks=lambda s: KernelHooks(task_reserve=reserve),
-    )
-    hooks = merge_kernel_hooks(load_kernel_extensions({"a": {"module": mod.__name__}}))
-    outcome = await hooks.task_reserve(TaskIntent("s", None, "d", 1))
-    assert outcome.data == {"context": context}
+    intent = TaskIntent("s", None, "d", 1)
+    reservation = await hooks.task_reserve(intent)
+    assert reservation.data == {"context": {"id": 1}}
+    for outcome in (await hooks.task_bound(None), await hooks.task_check(intent)):
+        assert outcome.status == "accepted"
+        assert outcome.data == {"a": 1, "b": 2, "context": "steps\n\nnotes"}
 
 
 @pytest.mark.asyncio

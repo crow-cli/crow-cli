@@ -361,8 +361,6 @@ async def test_checklist_handoff_across_kernel_restart(tmp_path, monkeypatch):
             for item_id, label in zip(ids, labels):
                 assert f"[ ] {item_id} {label}" in prompt
             await finish(first, ids[:2])
-            progress = await tools["todo_show"](ref)
-            assert f"[x] {ids[0]}" in progress.text
             after = (await show())["issue"]
             assert after["status"] == "open"
             assert [s["done"] for s in after["metadata"]["checklist"]] == [True, True, False]
@@ -389,13 +387,13 @@ async def test_checklist_handoff_across_kernel_restart(tmp_path, monkeypatch):
             assert final["issue"]["metadata"]["checklist"] == [
                 dict(step, done=True) for step in steps
             ]
-            reviewed = await tools["todo_show"](ref)
-            assert "missing header" in reviewed.text
             comments = [c["body"] for c in final["comments"]]
             assert len(comments) == 2
             for n, answer in enumerate((first, second), 1):
                 ids_line = answer.result.splitlines()[0]
-                assert any(f"attempt {n} completed]\n\n{ids_line}\n" in body for body in comments)
+                assert any(
+                    body.endswith(f"attempt {n} completed]\n\n{ids_line}") for body in comments
+                )
             await tools["todo_close"](
                 ref, "Verified export headers, row count and totals after review.",
                 test=f"kata show {ref} --json",

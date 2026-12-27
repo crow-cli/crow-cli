@@ -183,7 +183,7 @@ def _handoff_context(intent: TaskIntent, issue: dict[str, Any]) -> dict[str, str
     steps = _checklist(issue)
     lines = [
         (
-            f"Current Kata checklist for {intent.plan_item_id} ({len(steps)} steps). "
+            f"Current Kata checklist for {intent.plan_item_id} (steps: {len(steps)}). "
             "This replaces any earlier list."
         ),
         *steps,

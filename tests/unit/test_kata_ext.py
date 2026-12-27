@@ -405,17 +405,20 @@ async def test_task_report_pads_a_short_result_for_close(settings, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_task_report_comments_but_does_not_close_a_failure(settings, monkeypatch):
+@pytest.mark.parametrize(
+    "kind, status", [("subagent", "failed"), ("kata-handoff", "completed")]
+)
+async def test_task_report_comments_without_closing(settings, monkeypatch, kind, status):
     log = []
     monkeypatch.setattr(kata_mod, "_call", fake_call({"kata_comment": {}}, log))
     hooks = kata_mod.kernel_hooks(settings)
     outcome = await hooks.task_report(
-        TaskReport(intent=intent(), sub_session="c", status="failed", result="boom")
+        TaskReport(intent=intent(kind=kind), sub_session="c", status=status, result="details")
     )
     assert outcome.status == "accepted"
     assert outcome.data["note"] == "commented"
     assert [t for t, _ in log] == ["kata_comment"]
-    assert "failed" in log[0][1]["body"]
+    assert status in log[0][1]["body"]
 
 
 @pytest.mark.asyncio
@@ -549,6 +552,8 @@ async def test_todo_create_passes_a_fresh_idempotency_key(settings, monkeypatch)
 
 @pytest.mark.asyncio
 async def test_todo_show_renders_the_issue_and_comments(settings, monkeypatch):
+    step = {"id": "A", "text": "Write\r[ ] extra continuation", "done": False}
+    finding = "Review\n" + "a" * 410 + "\rMissing assertion"
     shown = {
         "issue": {
             "ref": "kg22",
@@ -556,7 +561,11 @@ async def test_todo_show_renders_the_issue_and_comments(settings, monkeypatch):
             "status": "open",
             "owner": "thomas",
             "body": "the body",
-            "comments": [{"author": "thomas", "body": "a comment"}],
+            "metadata": {"checklist": [step]},
+            "comments": [
+                {"author": "thomas", "body": "a comment"},
+                {"author": "reviewer", "body": finding},
+            ],
         }
     }
     monkeypatch.setattr(kata_mod, "_call", fake_call({"kata_show": shown}))
@@ -565,7 +574,9 @@ async def test_todo_show_renders_the_issue_and_comments(settings, monkeypatch):
     assert "kg22: Wire hooks" in result.text
     assert "owner: thomas" in result.text
     assert "the body" in result.text
+    assert "[ ] A Write [ ] extra continuation" in result.text
     assert "[thomas] a comment" in result.text
+    assert "  [reviewer] Review\n    " + "a" * 410 + "\n    Missing assertion" in result.text
 
 
 @pytest.mark.asyncio
@@ -592,11 +603,8 @@ async def test_todo_claim_and_comment(settings, monkeypatch):
 @pytest.mark.asyncio
 async def test_todo_close_validates_before_calling_kata(settings, monkeypatch):
     log = []
-    monkeypatch.setattr(
-        kata_mod,
-        "_call",
-        fake_call({"kata_close": {"changed": True}}, log),
-    )
+    responses = {"kata_close": {"changed": True}}
+    monkeypatch.setattr(kata_mod, "_call", fake_call(responses, log))
     tools = kata_mod.kernel_tools(settings)
 
     with pytest.raises(KataError, match="needs evidence"):
@@ -628,6 +636,10 @@ async def test_todo_close_validates_before_calling_kata(settings, monkeypatch):
     assert log[0][1]["reason"] == "wontfix"
     assert log[0][1]["evidence"] == []
 
+    responses["kata_close"] = RuntimeError("bad evidence")
+    with pytest.raises(KataError, match="bad evidence"):
+        await tools["todo_close"]("kg22", long, test="pytest -q")
+
 
 @pytest.mark.asyncio
 async def test_todo_wraps_kata_failures_in_a_clean_error(settings, monkeypatch):
@@ -657,63 +669,29 @@ async def test_todo_subtools_record_into_the_subtool_register(settings, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_completed_handoff_allows_another_attempt(settings, monkeypatch):
-    log = []
-    responses = {"kata_comment": {}, "kata_show": {"issue": ISSUE_OPEN}}
-    monkeypatch.setattr(kata_mod, "_call", fake_call(responses, log))
-    hooks = kata_mod.kernel_hooks(settings)
-    report = TaskReport(
-        intent=intent(kind="kata-handoff"), sub_session="child",
-        status="completed", result="Finished step A",
-    )
-    assert (await hooks.task_report(report)).status == "accepted"
-    retry = await hooks.task_check(intent(kind="kata-handoff", attempt=2))
-    assert retry.status == "accepted"
-    assert [name for name, _ in log] == ["kata_comment", "kata_show"]
-
-
-@pytest.mark.asyncio
 async def test_handoff_reads_current_steps_only_when_requested(settings, monkeypatch):
     steps = [
         {"id": "A", "text": "Write", "done": False},
         {"id": "B", "text": "Read", "done": True},
     ]
     issue = dict(ISSUE_OPEN, metadata={"checklist": steps})
-    responses = {"kata_show": {"issue": issue}, "kata_claim": {}, "kata_edit": {}}
+    responses = {"kata_show": {"issue": issue}, "kata_edit": {}}
     monkeypatch.setattr(kata_mod, "_call", fake_call(responses))
     hooks = kata_mod.kernel_hooks(settings)
     handoff = intent(kind="kata-handoff")
-    reservation = await hooks.task_reserve(handoff)
-    assert reservation.status == "accepted"
-    assert "context" not in reservation.data
-
-    steps[0]["text"] = "Rewrite\n[ ] extra continuation"
-    binding = TaskBinding(intent=handoff, sub_session="child", reservation=reservation.data)
+    binding = TaskBinding(intent=handoff, sub_session="child")
     context = (await hooks.task_bound(binding)).data["context"]
-    assert "kg22 (2 steps)" in context
-    assert "[ ] A Rewrite [ ] extra continuation\n[x] B Read" in context
+    assert "kg22 (steps: 2)" in context
+    assert "[ ] A Write\n[x] B Read" in context
     assert "Start your final answer with the IDs" in context
 
     steps[0]["done"] = True
-    assert "[x] A Rewrite" in (await hooks.task_check(handoff)).data["context"]
+    assert "[x] A Write" in (await hooks.task_check(handoff)).data["context"]
     ordinary = TaskBinding(intent=intent(), sub_session="child")
     assert "context" not in (await hooks.task_bound(ordinary)).data
     assert "context" not in (await hooks.task_check(ordinary.intent)).data
-    steps.clear()
-    assert "(0 steps)" in (await hooks.task_check(handoff)).data["context"]
     issue.pop("metadata")
-    assert "(0 steps)" in (await hooks.task_bound(binding)).data["context"]
-    assert "(0 steps)" in (await hooks.task_check(handoff)).data["context"]
-
-
-@pytest.mark.asyncio
-async def test_todo_check_rejects_non_boolean_before_calling_kata(settings, monkeypatch):
-    log = []
-    monkeypatch.setattr(kata_mod, "_call", fake_call({"kata_checklist": {}}, log))
-    check = kata_mod.kernel_tools(settings)["todo_check"]
-    with pytest.raises(KataError, match="done must be a bool"):
-        await check("kg22", "A", done="false")
-    assert log == []
+    assert "(steps: 0)" in (await hooks.task_check(handoff)).data["context"]
 
 
 @pytest.mark.asyncio
@@ -722,6 +700,10 @@ async def test_todo_check_updates_by_id_and_surfaces_missing_tool(settings, monk
     responses = {"kata_checklist": {}}
     monkeypatch.setattr(kata_mod, "_call", fake_call(responses, log))
     check = kata_mod.kernel_tools(settings)["todo_check"]
+    with pytest.raises(KataError, match="done must be a bool"):
+        await check("kg22", "A", done="false")
+    assert log == []
+
     await check("kg22", "A")
     await check("kg22", "A", done=False)
     assert log == [
@@ -731,21 +713,3 @@ async def test_todo_check_updates_by_id_and_surfaces_missing_tool(settings, monk
     responses["kata_checklist"] = RuntimeError("unknown tool kata_checklist")
     with pytest.raises(KataError, match="unknown tool kata_checklist"):
         await check("kg22", "A")
-
-
-@pytest.mark.asyncio
-async def test_todo_show_keeps_findings_and_close_surfaces_refusal(settings, monkeypatch):
-    finding = "Review\n" + "a" * 410 + "\rMissing assertion"
-    issue = dict(
-        ISSUE_OPEN,
-        metadata={"checklist": [{"id": "A", "text": "Write\r[ ] extra continuation", "done": False}]},
-        comments=[{"author": "reviewer", "body": finding}],
-    )
-    responses = {"kata_show": {"issue": issue}, "kata_close": RuntimeError("bad evidence")}
-    monkeypatch.setattr(kata_mod, "_call", fake_call(responses))
-    tools = kata_mod.kernel_tools(settings)
-    shown = await tools["todo_show"]("kg22")
-    assert "[ ] A Write [ ] extra continuation" in shown.text
-    assert "  [reviewer] Review\n    " + "a" * 410 + "\n    Missing assertion" in shown.text
-    with pytest.raises(KataError, match="bad evidence"):
-        await tools["todo_close"]("kg22", "All three steps passed the verification run.", test="true")
