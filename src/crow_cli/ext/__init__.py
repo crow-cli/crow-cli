@@ -186,7 +186,7 @@ class KernelHooks:
     """Hooks called in the execute kernel around the ``task`` subtool.
 
     ``task_reserve`` / ``task_bound`` / ``task_check`` are gates: anything but
-    ``accepted`` fails closed. Accepted ``task_reserve`` and ``task_check`` data
+    ``accepted`` fails closed. Accepted ``task_bound`` and ``task_check`` data
     may include a ``context`` string appended only to that turn's child prompt.
     ``task_release`` / ``task_report`` /
     ``task_reconcile`` are bookkeeping: their outcome is recorded, never
@@ -331,6 +331,7 @@ def _gate(hooks: list[Any]) -> Optional[Callable[..., Awaitable[Outcome]]]:
 
     async def composite(arg: Any) -> Outcome:
         merged: dict[str, Any] = {}
+        parts = []
         for hook in hooks:
             outcome = await invoke(hook, arg)
             if outcome is None:
@@ -338,6 +339,11 @@ def _gate(hooks: list[Any]) -> Optional[Callable[..., Awaitable[Outcome]]]:
             if outcome.status != "accepted":
                 return outcome
             merged.update(outcome.data)
+            context = merged.pop("context", None)
+            if context:
+                parts.append(str(context))
+        if parts:
+            merged["context"] = "\n\n".join(parts)
         return Outcome.accepted(**merged)
 
     return composite

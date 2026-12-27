@@ -27,7 +27,13 @@ import redis
 import redis.asyncio as aioredis
 
 from crow_cli.client2 import subagent as subagent_mod
-from crow_cli.ext import KernelHooks, Outcome
+from crow_cli.ext import (
+    ExtensionConfig,
+    KernelHooks,
+    LoadedExtension,
+    Outcome,
+    merge_kernel_hooks,
+)
 from crow_cli.memory import (
     create_agent,
     create_database,
@@ -35,7 +41,12 @@ from crow_cli.memory import (
     list_agents,
     set_agent_mcp_servers,
 )
-from crow_cli.memory.reads import get_task, owner_tasks, pending_deliveries, task_attempts
+from crow_cli.memory.reads import (
+    get_task,
+    owner_tasks,
+    pending_deliveries,
+    task_attempts,
+)
 from crow_cli.tools.register import begin_cell, clear, pending
 from crow_cli.tools.results import TaskError, TaskResult
 from crow_cli.tools.task_tool import (
@@ -173,7 +184,7 @@ class ScriptedChild:
                     line[4:].split()[0] for line in body.splitlines()
                     if line.startswith("[ ] ")
                 ]
-                answer = body.splitlines()[0] + "\nFinished: " + " ".join(ids[:2])
+                answer = (" ".join(ids[:2]) or "none") + "\n" + body.splitlines()[0]
             if directive == "die":
                 say("dying")
                 os._exit(3)
@@ -691,17 +702,26 @@ async def test_a_dead_bus_costs_latency_and_nothing_else(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("wait", [True, False])
 async def test_extension_context_only_reaches_the_child(tmp_path, monkeypatch, wait):
-    async def context(intent):
-        return Outcome.accepted(context=f"steps for turn {intent.attempt}")
+    def extension(name):
+        async def context(intent):
+            return Outcome.accepted(context=f"{name} for turn {intent.attempt}")
 
-    hooks = KernelHooks(task_reserve=context, task_check=context)
+        async def bound(binding):
+            return await context(binding.intent)
+
+        return LoadedExtension(
+            name, ExtensionConfig(name, name),
+            kernel_hooks=KernelHooks(task_bound=bound, task_check=context),
+        )
+
+    hooks = merge_kernel_hooks({name: extension(name) for name in ("steps", "notes")})
     monkeypatch.setattr("crow_cli.tools.task_tool._extension_hooks", lambda: hooks)
     async with in_kernel(tmp_path, monkeypatch) as (engine, _):
         first = await task("one", plan_item_id="kg22", wait=wait)
         assert first.prompt == "one"
         if not wait:
             await reaped(_live()[first.session_id])
-        assert get_task(engine, first.task_id).result == "pong: one\n\nsteps for turn 1"
+        assert get_task(engine, first.task_id).result == "pong: one\n\nsteps for turn 1\n\nnotes for turn 1"
 
         second = await task_send(first.task_id, "two", wait=wait)
         assert second.prompt == ("one" if wait else "two")
@@ -709,5 +729,5 @@ async def test_extension_context_only_reaches_the_child(tmp_path, monkeypatch, w
             await reaped(_live()[second.session_id])
         row = get_task(engine, first.task_id)
         assert row.prompt == "one"
-        assert row.result == "pong: two\n\nsteps for turn 2"
+        assert row.result == "pong: two\n\nsteps for turn 2\n\nnotes for turn 2"
         assert [a.prompt for a in task_attempts(engine, first.task_id)] == ["one", "two"]

@@ -30,10 +30,9 @@ gates the `task` subtool's lifecycle:
   delegation+attempt so replay is safe).
 * ``task_reconcile`` — replay terminal attempts whose report was never acked.
 
-For ``kind="kata-handoff"``, reserve and check send the current checklist to
-the child. Reports only comment, including on replay. The lead checks reported
-IDs, reviews the work, reopens rejected steps and sends findings via
-``task_send`` before closing with ``todo_close``. Use ``todo_show`` after resume.
+For ``kind="kata-handoff"``, ``task_bound`` (launch) and ``task_check``
+(``task_send``) supply the current checklist to the child. Reports, including
+replays, comment but never close. The lead ticks steps and closes the issue.
 
 Every call opens one ``kata mcp serve`` over stdio (`fastmcp.Client`); the
 binary, actor, project, workspace and extra env come from the settings.
@@ -185,9 +184,10 @@ def _handoff_context(intent: TaskIntent, issue: dict[str, Any]) -> dict[str, str
     if not steps:
         return {}
     lines = [
-        f"Kata checklist for {intent.plan_item_id}:",
+        f"Kata checklist for {intent.plan_item_id}",
         *steps,
-        "Please end your answer with the IDs of the steps you finished.",
+        'Start your final answer with the IDs of the steps you finished this turn, or "none". '
+        "Then summarize the work and any blockers. The lead updates the checklist and closes the issue.",
     ]
     return {"context": "\n".join(lines)}
 
@@ -221,11 +221,12 @@ Pass plan_item_id="<ref>" to task(...) to run a subagent on an item: the item is
 claimed before the child starts, the child session is recorded on it, the outcome
 is commented, and by default a completed task closes it as done. Tasks without
 plan_item_id run unattached.
-For review, pass kind="kata-handoff" too. Each attempt gets the current checklist
-and leaves the issue open. Tick IDs from the child's answer with todo_check
-(requires Kata with kata_checklist). Review, reopen rejected steps and send the
-finding via task_send. After resume use todo_show for the latest list. Finish
-with todo_close after verification."""
+To review before closing, also pass kind="kata-handoff". The child gets the current
+checklist on launch and on each task_send. The issue stays open when it finishes.
+Review the work, then tick accepted IDs with todo_check (requires Kata with
+kata_checklist). Reopen rejected steps with done=False and send the findings to
+the same child with task_send. After a resume, read the latest list with todo_show.
+Once verified, close with todo_close."""
 
 
 async def _plan_context(s: KataSettings) -> str:
@@ -353,7 +354,6 @@ def kernel_hooks(settings: Optional[dict[str, Any]] = None) -> KernelHooks:
             item=ref,
             owner=claimed_issue.get("owner") or issue.get("owner") or "",
             claimed=bool(claimed.get("changed")),
-            **_handoff_context(intent, issue),
         )
 
     async def task_bound(binding: TaskBinding) -> Outcome:
@@ -381,7 +381,9 @@ def kernel_hooks(settings: Optional[dict[str, Any]] = None) -> KernelHooks:
             await _call(s, "kata_edit", {"ref": ref, "metadata": metadata})
         except Exception as exc:  # noqa: BLE001
             return Outcome.unavailable(f"kata_edit failed: {type(exc).__name__}: {exc}")
-        return Outcome.accepted(item=ref, sub_session=binding.sub_session)
+        return Outcome.accepted(
+            item=ref, sub_session=binding.sub_session, **_handoff_context(intent, issue)
+        )
 
     async def task_check(intent: TaskIntent) -> Outcome:
         ref = intent.plan_item_id

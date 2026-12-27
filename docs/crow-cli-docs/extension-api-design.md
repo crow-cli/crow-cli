@@ -315,8 +315,9 @@ _arm -> _watch -> prompt -> finish_task + attempt terminal -> task_report -> ack
 ```
 
 `task()` gains `plan_item_id: str | None = None`; no other arg changes.
-An accepted `task_reserve` or `task_check` may return a `context` string in
-`Outcome.data`. Crow appends it when sending that turn to the child. Task and
+An accepted `task_bound` or `task_check` may return a `context` string in
+`Outcome.data`. Crow joins contributions in extension order with a blank line
+between them and appends them to that turn's child prompt. Task and
 attempt prompts and the result's `.prompt` keep the lead's original text.
 
 `task_send` does the same from `task_check` and `attempt + 1`; it takes the
@@ -381,17 +382,22 @@ close is shown, not swallowed.
 
 ### Checklist handoffs
 
-Use `task(prompt, plan_item_id="kg22", kind="kata-handoff")` to leave the issue
-open for review. Each turn receives the latest checklist. Read finished IDs
-from the child's answer (mailbox, waited result or `task_read`). Each attempt
-posts a comment with up to 1,500 characters of the answer, including on replay.
-Tick steps with `todo_check("kg22", item_id)`. After review, reopen rejected
-steps with `done=False` and send findings to the same child with `task_send`.
-After resume, `todo_show("kg22")` reads the current list and recent comments.
-Close with `todo_close` and test evidence once verified.
+Use `task(prompt, plan_item_id="kg22", kind="kata-handoff")` to keep the issue
+open for review. Without this kind, a completed task tries to close it.
+
+`task_bound` supplies the checklist at launch and `task_check` supplies the
+latest version on each `task_send`. The child starts its answer with the IDs it
+finished, so they fit in the issue comment, which keeps the first 1,500
+characters. The full answer is in the mailbox, the waited result or `task_read`.
+
+The lead reviews the work and ticks accepted steps with
+`todo_check("kg22", item_id)`. To send work back, reopen rejected steps with
+`done=False` and pass the findings to the same child with `task_send`. After a
+resume, `todo_show("kg22")` reads the current list. Once the work is verified,
+the lead closes the issue with `todo_close` and test evidence.
 
 Ticking requires a Kata build with `kata_checklist` (on main at `b1daf951`,
-absent in v0.28.0). Ordinary tasks still attempt to close on completion.
+absent in v0.28.0).
 
 ## Out of scope / open questions
 

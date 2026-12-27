@@ -456,7 +456,8 @@ async def test_task_report_keeps_ack_when_only_the_close_is_refused(settings, mo
 
 
 @pytest.mark.asyncio
-async def test_task_reconcile_replays_unreported_and_leaves_open_alone(settings, monkeypatch):
+@pytest.mark.parametrize("kind", ["subagent", "kata-handoff"])
+async def test_task_reconcile_replays_unreported_and_leaves_open_alone(settings, monkeypatch, kind):
     log = []
     monkeypatch.setattr(
         kata_mod,
@@ -476,7 +477,7 @@ async def test_task_reconcile_replays_unreported_and_leaves_open_alone(settings,
                 "status": "completed",
                 "result": "shipped",
                 "owner_session": "brave-otter",
-                "kind": "subagent",
+                "kind": kind,
             }
         ],
     )
@@ -485,7 +486,10 @@ async def test_task_reconcile_replays_unreported_and_leaves_open_alone(settings,
     assert outcome.data["replayed"] == 1
     assert outcome.data["open"] == 1
     assert log[0][1]["idempotency_key"] == "crow:d1:1:comment"
-    assert log[1][1]["idempotency_key"] == "crow:d1:1:close"
+    if kind == "kata-handoff":
+        assert [name for name, _ in log] == ["kata_comment"]
+    else:
+        assert log[1][1]["idempotency_key"] == "crow:d1:1:close"
 
 
 @pytest.mark.asyncio
@@ -669,38 +673,35 @@ async def test_completed_handoff_allows_another_attempt(settings, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_handoff_replay_only_comments(settings, monkeypatch):
-    log = []
-    monkeypatch.setattr(kata_mod, "_call", fake_call({"kata_comment": {}}, log))
-    hooks = kata_mod.kernel_hooks(settings)
-    entry = dict(vars(intent(kind="kata-handoff")), status="completed", result="Done")
-    outcome = await hooks.task_reconcile(ReconcileBatch(open=[], unreported=[entry]))
-    assert outcome.status == "accepted"
-    assert [name for name, _ in log] == ["kata_comment"]
-
-
-@pytest.mark.asyncio
 async def test_handoff_reads_current_steps_only_when_requested(settings, monkeypatch):
     steps = [
         {"id": "A", "text": "Write", "done": False},
         {"id": "B", "text": "Read", "done": True},
     ]
     issue = dict(ISSUE_OPEN, metadata={"checklist": steps})
-    responses = {"kata_show": {"issue": issue}, "kata_claim": {}}
+    responses = {"kata_show": {"issue": issue}, "kata_claim": {}, "kata_edit": {}}
     monkeypatch.setattr(kata_mod, "_call", fake_call(responses))
     hooks = kata_mod.kernel_hooks(settings)
     handoff = intent(kind="kata-handoff")
-    for gate in (hooks.task_reserve, hooks.task_check):
-        assert "context" not in (await gate(intent())).data
-        context = (await gate(handoff)).data["context"]
-        assert "kg22" in context
-        assert "[ ] A Write\n[x] B Read" in context
-        assert "end your answer with the IDs" in context
+    reservation = await hooks.task_reserve(handoff)
+    assert reservation.status == "accepted"
+    assert "context" not in reservation.data
+
+    steps[0]["text"] = "Rewrite"
+    binding = TaskBinding(intent=handoff, sub_session="child", reservation=reservation.data)
+    context = (await hooks.task_bound(binding)).data["context"]
+    assert "kg22" in context
+    assert "[ ] A Rewrite\n[x] B Read" in context
+    assert "Start your final answer with the IDs" in context
+
     steps[0]["done"] = True
-    assert "[x] A Write" in (await hooks.task_check(handoff)).data["context"]
+    assert "[x] A Rewrite" in (await hooks.task_check(handoff)).data["context"]
+    ordinary = TaskBinding(intent=intent(), sub_session="child")
+    assert "context" not in (await hooks.task_bound(ordinary)).data
+    assert "context" not in (await hooks.task_check(ordinary.intent)).data
     issue.pop("metadata")
-    for gate in (hooks.task_reserve, hooks.task_check):
-        assert "context" not in (await gate(handoff)).data
+    assert "context" not in (await hooks.task_bound(binding)).data
+    assert "context" not in (await hooks.task_check(handoff)).data
 
 
 @pytest.mark.asyncio

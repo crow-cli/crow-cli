@@ -134,7 +134,6 @@ class LiveTask:
     bus: str
     driver: SubagentDriver
     prompt: str
-    context: str = ""
     intent: TaskIntent | None = None
     watcher: asyncio.Task | None = None
     poked: bool = False
@@ -372,17 +371,17 @@ def _arm(
         bus=redis_url(),
         driver=driver,
         prompt=prompt,
-        context=context,
         intent=intent,
     )
     _live()[sub] = live
+    turn = f"{prompt}\n\n{context}" if context else prompt
     live.watcher = asyncio.create_task(
-        _watch(engine, live), name=f"crow-task-{task_id}"
+        _watch(engine, live, turn), name=f"crow-task-{task_id}"
     )
     return live
 
 
-async def _watch(engine, live: LiveTask) -> None:
+async def _watch(engine, live: LiveTask, turn: str) -> None:
     """Drive the child's ONE turn, then finalize: row and delivery in one
     commit, poke second.
 
@@ -392,10 +391,7 @@ async def _watch(engine, live: LiveTask) -> None:
     try:
         status, result = "completed", None
         try:
-            prompt = live.prompt
-            if live.context:
-                prompt += "\n\n" + live.context
-            stop = await live.driver.prompt(live.sub, prompt)
+            stop = await live.driver.prompt(live.sub, turn)
             if stop == "cancelled":
                 status = "cancelled"
         except Exception as e:  # driver/transport failure, or a dead child
@@ -585,11 +581,12 @@ async def task(
           blocked on.
         tools: False gives the child no tools at all — an interrogation, or a
           job that must not touch anything.
-        kind: a label stored on the row and carried on the wake. Free text;
-          other wake sources (a timer, a queued job) use their own.
-        plan_item_id: the plan item this task serves, when a plan extension
-          (e.g. Kata) is active: it reserves/claims the item before the child
-          exists, binds the child's session to it, and reports the outcome.
+        kind: a label stored on the row and carried on the wake. Usually free
+          text, but a plan extension may define values that change how it
+          handles the task. ``task_send`` keeps the original value.
+        plan_item_id: the plan item this task serves. An active plan extension
+          reserves the item before the child starts, binds the child's session
+          to it, and reports the outcome, which may close the item.
           Omit for unattached work — the task runs exactly the same, the
           extension is simply not consulted.
         timeout: seconds a ``wait=True`` call blocks (default 900). None waits
@@ -707,7 +704,7 @@ async def task(
         kind=kind,
         driver=driver,
         prompt=prompt,
-        context=reservation.get("context", ""),
+        context=bind_outcome.data.get("context", "") if bind_outcome else "",
         intent=intent,
     )
     if not wait:

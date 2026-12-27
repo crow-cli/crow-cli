@@ -332,7 +332,7 @@ async def test_checklist_handoff_across_kernel_restart(tmp_path, monkeypatch):
         return load_agent_messages(engine, child)[0]["content"]
 
     async def finish(answer, expected):
-        reported = answer.result.split("Finished: ")[-1].split()
+        reported = answer.result.splitlines()[0].split()
         assert reported == expected
         for item_id in reported:
             await tools["todo_check"](ref, item_id)
@@ -393,8 +393,9 @@ async def test_checklist_handoff_across_kernel_restart(tmp_path, monkeypatch):
             assert "missing header" in reviewed.text
             comments = [c["body"] for c in final["comments"]]
             assert len(comments) == 2
-            for n in (1, 2):
-                assert any(f"attempt {n} completed" in body for body in comments)
+            for n, answer in enumerate((first, second), 1):
+                ids_line = answer.result.splitlines()[0]
+                assert any(f"attempt {n} completed]\n\n{ids_line}\n" in body for body in comments)
             await tools["todo_close"](
                 ref, "Verified export headers, row count and totals after review.",
                 test=f"kata show {ref} --json",
