@@ -584,9 +584,9 @@ async def task(
         kind: a label stored on the row and carried on the wake. Usually free
           text, but a plan extension may define values that change how it
           handles the task. ``task_send`` keeps the original value.
-        plan_item_id: the plan item this task serves. An active plan extension
-          reserves the item before the child starts, binds the child's session
-          to it, and reports the outcome, which may close the item.
+        plan_item_id: the plan item this task serves, when a plan extension
+          (e.g. Kata) is active: it reserves/claims the item before the child
+          exists, binds the child's session to it, and reports the outcome.
           Omit for unattached work — the task runs exactly the same, the
           extension is simply not consulted.
         timeout: seconds a ``wait=True`` call blocks (default 900). None waits

@@ -181,10 +181,9 @@ def _handoff_context(intent: TaskIntent, issue: dict[str, Any]) -> dict[str, str
     if intent.kind != "kata-handoff":
         return {}
     steps = _checklist(issue)
-    count = len(steps)
     lines = [
         (
-            f"Current Kata checklist for {intent.plan_item_id} ({count} step{'s' if count != 1 else ''}). "
+            f"Current Kata checklist for {intent.plan_item_id} ({len(steps)} steps). "
             "This replaces any earlier list."
         ),
         *steps,

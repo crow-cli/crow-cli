@@ -699,8 +699,6 @@ async def test_handoff_reads_current_steps_only_when_requested(settings, monkeyp
     ordinary = TaskBinding(intent=intent(), sub_session="child")
     assert "context" not in (await hooks.task_bound(ordinary)).data
     assert "context" not in (await hooks.task_check(ordinary.intent)).data
-    steps.pop()
-    assert "(1 step)" in (await hooks.task_check(handoff)).data["context"]
     steps.clear()
     assert "(0 steps)" in (await hooks.task_check(handoff)).data["context"]
     issue.pop("metadata")

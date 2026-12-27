@@ -317,8 +317,7 @@ _arm -> _watch -> prompt -> finish_task + attempt terminal -> task_report -> ack
 `task()` gains `plan_item_id: str | None = None`; no other arg changes.
 An accepted `task_bound` or `task_check` may return a `context` string in
 `Outcome.data`. Crow joins contributions in extension order with a blank line
-between them and appends them to that turn's child prompt. Task and
-attempt prompts and the result's `.prompt` keep the lead's original text.
+between them and appends them only to that turn's child prompt.
 
 `task_send` does the same from `task_check` and `attempt + 1`; it takes the
 `plan_item_id` and `delegation_id` from the row's latest attempt, not from the
@@ -383,7 +382,7 @@ close is shown, not swallowed.
 ### Checklist handoffs
 
 Use `task(prompt, plan_item_id="kg22", kind="kata-handoff")` to keep the issue
-open for review. Without this kind, a completed task tries to close it.
+open for review.
 
 The child gets the current checklist, even when empty, at launch and on every
 `task_send`. It reports finished IDs first because attempt comments keep only
@@ -393,7 +392,6 @@ Review the work, read the current list with `todo_show("kg22")`, then tick only
 the steps whose current text the work satisfies with `todo_check("kg22", item_id)`.
 Reopen rejected steps with `done=False` and send findings to the same child with
 `task_send`. After resume, `todo_show` or `task_send` reads the latest list.
-Close with `todo_close` and test evidence.
 
 Ticking requires a Kata build with `kata_checklist` (on main at `b1daf951`,
 absent in v0.28.0).
