@@ -542,7 +542,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "agent-client-protocol", extras = ["http"], specifier = ">=1.1.0" },
+    { name = "agent-client-protocol", extras = ["http"], specifier = ">=1.1.0,<1.2" },
     { name = "aiosqlite", specifier = ">=0.22.1" },
     { name = "ast-grep-py", specifier = ">=0.45.3" },
     { name = "boto3", specifier = ">=1.40.0" },
