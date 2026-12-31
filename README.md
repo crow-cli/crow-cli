@@ -101,6 +101,9 @@ cat prompt.md | crow-cli run -
 # Interactive REPL
 crow-cli run -i
 
+# The same client, against crow's own ACP v2 agent (the `agent_servers` registry is not consulted)
+crow-cli run2 "explain what this repo does"
+
 # Machine-readable: one JSONL event per line (session, thinking, message, tool_call, usage, result, error)
 crow-cli run -j "refactor the parser" > run.jsonl
 
@@ -144,6 +147,7 @@ Two shapes, and only two:
 | Client | What it is | The agent | Run it |
 |--------|-----------|-----------|--------|
 | `crow-cli run` | the reference client: one-shot, REPL, JSONL, session forks | spawns its own over stdio | `crow-cli run "…"` |
+| `crow-cli run2` | `run`, pinned to crow's own v2 agent — `agent_servers` is not consulted | spawns `crow-cli acp2` (the code that is running) over stdio | `crow-cli run2 "…"` |
 | `crow-agent` | Rust ratatui TUI (`crates/crow-client` in the `crow` repo) | spawns its own over stdio — `--agent`, default `crow-cli acp2` | `crow-agent` |
 | crow IDE | VS Code built from source by the `crow` repo's `packages/crow-gui`, with the crow chat extension bundled as a built-in — desktop app and browser server | dials `crowAcp.endpoint`, default `ws://127.0.0.1:2771/acp` | `crow` |
 | any ACP client | Zed and friends, over stdio or WebSocket | the client spawns the command you give it | `crow-cli acp` / `acp2` |

@@ -36,3 +36,15 @@ def test_fork_and_fork_idx_mutually_exclusive():
     result = runner.invoke(app, ["run", "-s", "abc", "--fork", "--fork-idx", "2", "hello"])
     assert result.exit_code == 1
     assert "mutually exclusive" in result.output
+
+
+def test_run2_fork_requires_session():
+    result = runner.invoke(app, ["run2", "--fork", "hello"])
+    assert result.exit_code == 1
+    assert "require -s/--session" in result.output
+
+
+def test_run2_fork_and_fork_idx_mutually_exclusive():
+    result = runner.invoke(app, ["run2", "-s", "abc", "--fork", "--fork-idx", "2", "hello"])
+    assert result.exit_code == 1
+    assert "mutually exclusive" in result.output
