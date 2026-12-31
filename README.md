@@ -14,7 +14,7 @@
 
 `crow-cli` is an [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) coding agent: a streaming ReAct loop that reads and edits code, runs shells, searches the web and sees images.
 
-This repo is the **agent**. The first-party clients (terminal, TUI, IDE, browser) that drive it over the same wire live in their own repo, [`crow-cli/crow`](https://github.com/crow-cli/crow) — `crates/crow-client` for the `crow-agent` TUI, `packages/crow-gui` for the IDE build, `packages/vscode-acp` + `packages/chat` for the chat extension. `crow-cli init` clones it beside this one and `crow-cli install crow` builds from it.
+This repo is the **agent**. The first-party clients (terminal, TUI, IDE, browser) that drive it over the same wire live in their own repo, [`crow-cli/crow`](https://github.com/crow-cli/crow) — `crates/crow-client` for the `crow-agent` TUI, `packages/crow-gui` for the IDE (a fork of VSCodium tracked in the repo), `packages/vs-crow` + `packages/chat` for the chat extension. `crow-cli init` clones it beside this one and `crow-cli install crow` builds from it.
 
 Two ideas hold the whole thing together.
 
@@ -165,34 +165,28 @@ crow-agent --demo                       # scripted turns, no agent needed
 
 ### crow — the IDE
 
-The `crow` repo's `packages/crow-gui` builds crow's IDE from Microsoft's open-source VS Code using a **vendored copy of VSCodium's build pipeline**, rebranded, with crow's patches in `packages/crow-gui/vscodium/patches/user/`. Two artifacts come out and both are first-class:
+The `crow` repo's `packages/crow-gui/vscodium` **is the fork of VSCodium**: crow's brand is the fork's own defaults (`vscodium/utils.sh`) and crow's VS Code patches are the `patches/90-crow-*.patch` layer, applied in the same pass as VSCodium's own patches. `packages/crow-gui/build.sh` builds two artifacts and both are first-class:
 
 | Artifact | What it is | Entry point |
 |----------|-----------|-------------|
 | `vscodium/VSCode-linux-<arch>/` | the Electron desktop app | `bin/crow` |
 | `vscodium/vscode-reh-web-linux-<arch>/` | the browser server (`reh-web`) | `bin/crow-server` |
 
-The chat panel is that repo's `packages/vscode-acp` (`crow-acp`), built with bun and copied into every packaged tree as a **built-in** extension alongside the Jupyter + Python stack pinned in `packages/crow-gui/bundled-exts.json` — so notebooks get a kernel picker with no marketplace install.
+The Jupyter + Python stack pinned in `packages/crow-gui/bundled-exts.json` is built in, so notebooks get a kernel picker with no marketplace install. The chat panel is that repo's `packages/vs-crow` (`crow-ai.vs-crow`) — a standalone extension, **not** a built-in: `crow-cli install crow` runs `packages/vs-crow/post-install.sh`, which packages the vsix if needed and installs it as a user extension (`~/.crow/extensions`, `~/.crow-server/extensions`).
 
 ```bash
 uv run crow-cli install crow   # from the clone: builds the .deb, installs it with dpkg, builds the TUI
 ```
 
-The IDE is a dialler — it does not start the agent. In another terminal, run a single instance and leave it running:
+The chat pane is a webview that reads the same `~/.agents/crow/settings.json` the TUI uses: every entry in `harnesses` is a pickable recipe, and picking one spawns that command over stdio ACP (an entry with an `endpoint` URL is proxied instead). `crowAcp.cwd` sets the agent working directory; everything else — harnesses, default harness, MCP servers — lives in that one file and is watched live.
 
-```bash
-crow-cli acp2 --http           # ws://127.0.0.1:2771/acp, which is what crowAcp.endpoint already points at
-```
-
-Then open whichever front door you want:
+Open whichever front door you want:
 
 ```bash
 crow                           # the desktop IDE
 crow serve-web                 # the same IDE in a browser, through the IDE's own CLI, which prints a tokenised URL
-crow agent                     # the crow-agent TUI — the one front door that spawns its own agent
+crow agent                     # the crow-agent TUI — spawns its own agent
 ```
-
-The chat panel is a webview that dials the agent directly and spawns nothing: `crowAcp.endpoint` (default `ws://127.0.0.1:2771/acp`, i.e. `acp2 --http`), `crowAcp.protocol` (`1`, `2` or `auto`), `crowAcp.cwd`, and `crowAcp.mcpConfig` — the tool supply it hands over at `session/new`, by default `crow-cli mcp2`. Nothing listening at that endpoint, nothing to chat with.
 
 `serve-web` starts the `reh-web` server that ships **beside** the IDE (`/usr/share/crow/web`, or `$CROW_WEB_DIR`): crow publishes no release tarballs, so there is nothing to download and no update check to fail.
 
@@ -209,7 +203,7 @@ mkdir -p ~/.local/bin && install -m 755 target/release/crow-agent ~/.local/bin/
 crow-cli install crow --no-build                        # writes the ~/.local/bin/crow shim; the deb is already built
 ```
 
-There is no separate `bun install` / `bun run build` step: `build.sh` builds `packages/vscode-acp` (the `crow-acp` chat extension) and drops it into every packaged tree as a built-in, together with the Jupyter + Python stack. The last line is the only one with no shell equivalent — the `crow` shim is forty lines of POSIX sh (`launcher_text()` in `src/crow_cli/cli/install_crow.py`), and `--no-build` writes it without touching the pipeline.
+There is no separate `bun install` / `bun run build` step: `build.sh` bundles the Jupyter + Python stack into every packaged tree, and `install crow` runs `packages/vs-crow/post-install.sh` to build and install the vs-crow vsix as a user extension (skip it with `--no-extension`). The last line is the only one with no shell equivalent — the `crow` shim is forty lines of POSIX sh (`launcher_text()` in `src/crow_cli/cli/install_crow.py`), and `--no-build` writes it without touching the pipeline.
 
 A deb that is already built is installed without rebuilding (`--rebuild` forces the pipeline). `--no-deb` is the rootless fallback: it copies the trees to `~/.local/share/crow/{ide,web}` and writes a user-level `.desktop` entry — a build you can run, not an install, with no setuid sandbox, and it says so up front. The deb route deletes that user-level entry instead of letting it shadow the package's.
 

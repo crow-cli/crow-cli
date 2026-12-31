@@ -4,9 +4,9 @@ crow's clients live in their own repo — `crow-cli/crow`, cloned beside this on
 at `~/.agents/crow/src/crow`. crow-cli is the agent; this command builds and
 installs the clients from that checkout.
 
-crow's IDE is VS Code, built by the crow repo's `packages/crow-gui` (a vendored
-VSCodium pipeline) into two artifacts: the Electron desktop app and the
-`reh-web` browser server. This command INSTALLS them, and on Linux the install
+crow's IDE is a fork of VSCodium tracked in the crow repo
+(`packages/crow-gui/vscodium`, built by `packages/crow-gui/build.sh`) into two
+artifacts: the Electron desktop app and the `reh-web` browser server. This command INSTALLS them, and on Linux the install
 is the `.deb`: `./build.sh --deb` plus `sudo dpkg -i`, which is the only route that
 gets a root-owned 4755 `chrome-sandbox` (Chromium refuses to launch without it
 on kernels that restrict unprivileged user namespaces — Ubuntu 24.04+) and the
@@ -27,14 +27,20 @@ this command builds it (`cargo build --release --bin crow-agent`) and installs i
 beside the launcher — `crow agent` is only as good as the binary it execs. Two
 front doors agree on that binary: the shim below (fast path, no Electron/node
 hop) and the IDE's own Rust CLI, where
-`vscodium/patches/user/01-cli-crow-agent.patch` moves upstream's agent-host
-manager to `agent-host` and gives `agent` to crow. So `bin/crow agent` works
-too, for anything that bypasses the shim.
+`vscodium/patches/90-crow-cli-agent.patch` moves upstream's agent-host manager
+to `agent-host` and gives `agent` to crow. So `bin/crow agent` works too, for
+anything that bypasses the shim.
 
 The web server is the same shape: it is installed beside the IDE, and
-`vscodium/patches/user/06-serveweb-local-server.patch` makes the IDE's
+`vscodium/patches/95-crow-serveweb-local-server.patch` makes the IDE's
 `serve-web` start that one instead of asking an update service for a release to
 download (crow publishes none). The deb ships it at `/usr/share/crow/web`.
+
+vs-crow (the ACP chat extension) is a normal USER extension, not a built-in of
+the IDE. After the IDE is installed this command runs
+`packages/vs-crow/post-install.sh`, which builds the vsix if needed and
+installs it through each IDE's own CLI into `~/.crow/extensions` (desktop) and
+`~/.crow-server/extensions` (web server). `--no-extension` skips it.
 """
 
 from __future__ import annotations
@@ -213,6 +219,28 @@ def copy_tree(src: Path, dst: Path) -> None:
     run(["cp", "-a", src.name, str(dst)], src.parent)
 
 
+def post_install(pipeline: Path, ide_dir: Path, web_dir: Path | None) -> None:
+    """Install vs-crow as a USER extension of the installed IDE trees.
+
+    Not a built-in: packages/vs-crow/post-install.sh builds the vsix if missing
+    and installs it through each IDE's own CLI into the per-user extension dirs
+    (~/.crow/extensions for the desktop, ~/.crow-server/extensions for the web
+    server), so it updates and uninstalls like any marketplace extension.
+    """
+    script = pipeline.parent / "vs-crow" / "post-install.sh"
+    if not script.is_file():
+        console.print(f"[red]no vs-crow post-install script at {short(script)}[/red]")
+        raise typer.Exit(1)
+    argv = [str(script), "--ide-dir", str(ide_dir)]
+    argv += ["--web-dir", str(web_dir)] if web_dir is not None else ["--no-server"]
+    console.print(f"[dim]$ {' '.join(argv)}[/dim]")
+    if subprocess.run(argv, cwd=str(pipeline)).returncode != 0:
+        console.print("[red]vs-crow post-install failed[/red] — the IDE is installed, but the chat "
+                      "extension is not; re-run: packages/vs-crow/post-install.sh")
+        raise typer.Exit(1)
+    console.print("[green]✓[/green] vs-crow installed as a user extension")
+
+
 # ---------------------------------------------------------------------------
 # The .deb route — the one that is actually an install
 # ---------------------------------------------------------------------------
@@ -281,6 +309,12 @@ def install_crow(
     no_build: bool = typer.Option(False, "--no-build", help="Fail instead of building when artifacts are missing"),
     rebuild: bool = typer.Option(False, "--rebuild", help="Run the pipeline even if artifacts already exist"),
     no_desktop: bool = typer.Option(False, "--no-desktop", help="Rootless route only: write the launcher but no .desktop entry (the deb ships its own)"),
+    extension: bool = typer.Option(
+        True,
+        "--extension/--no-extension",
+        help="Install vs-crow (the ACP chat extension) as a user extension of the desktop and web "
+        "server (default: on). --no-extension leaves the IDE without chat.",
+    ),
     dry_run: bool = typer.Option(False, "--dry-run", help="Print the install plan without writing anything"),
 ) -> None:
     """Build crow's IDE and the crow agent TUI, and install both.
@@ -319,6 +353,10 @@ def install_crow(
     ]
     if not no_web:
         wanted.append(("web", pipeline / "vscodium" / f"vscode-reh-web-linux-{arch}", share / WEB_SUBDIR))
+
+    # Where the IDE's CLIs live once installed — post-install.sh drives them.
+    ide_dir = Path("/usr/share/crow") if use_deb else share / IDE_SUBDIR
+    web_dir = None if no_web else (Path("/usr/share/crow/web") if use_deb else share / WEB_SUBDIR)
 
     console.print("[bold magenta]🪶 crow IDE installer[/bold magenta]")
     console.print(f"pipeline: [cyan]{short(pipeline)}[/cyan]")
@@ -366,6 +404,13 @@ def install_crow(
         console.print(f"would write launcher  → [cyan]{short(launcher)}[/cyan]")
         if not no_desktop and not use_deb:
             console.print(f"would write .desktop  → [cyan]{short(desktop)}[/cyan]")
+        if extension:
+            dirs = f"[cyan]{short(home / '.crow' / 'extensions')}[/cyan]"
+            if web_dir is not None:
+                dirs += f" and [cyan]{short(home / '.crow-server' / 'extensions')}[/cyan]"
+            console.print(f"would install vs-crow as a user extension → {dirs} (packages/vs-crow/post-install.sh)")
+        else:
+            console.print("would skip vs-crow (--no-extension)")
         return
 
     if no_build and rebuild:
@@ -402,6 +447,12 @@ def install_crow(
         for label, built, dest in wanted:
             copy_tree(built, dest)
             console.print(f"[green]✓[/green] {label} at [cyan]{short(dest)}[/cyan]")
+
+    if extension:
+        console.print("\n[bold]installing vs-crow[/bold] [dim](user extension, not a built-in)[/dim]")
+        post_install(pipeline, ide_dir, web_dir)
+    else:
+        console.print("[dim]skipping vs-crow (--no-extension)[/dim]")
 
     if shutil.which("cargo") is None:
         console.print("[red]cargo is not on PATH — the crow agent TUI is a Rust binary (crates/crow-client)[/red]")
@@ -445,5 +496,7 @@ def install_crow(
     if not no_web:
         console.print("  [cyan]crow serve-web[/cyan] the IDE in a browser, via the IDE's own CLI")
     console.print("  [cyan]crow agent[/cyan]     the crow agent TUI")
+    if extension:
+        console.print("  [cyan]vs-crow[/cyan]      the ACP chat extension, installed as a user extension")
     if shutil.which("crow") != str(launcher):
         console.print(f"[yellow]note:[/yellow] {launcher.parent} is not first on PATH — `crow` may resolve elsewhere")
