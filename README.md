@@ -126,7 +126,7 @@ The rest of the CLI is observability into the same store:
 | `crow-cli query-memory` | BM25 search across all sessions |
 | `crow-cli query-session` | read or search one session across all its agents |
 | `crow-cli models` / `agents` | what config.yaml offers |
-| `crow-cli mcp` / `mcp2` | serve crow's tools to any MCP client |
+| `crow-cli mcp` | serve crow's tools to any MCP client — one tool, the `execute` kernel |
 | `crow-cli timers` | the worker that fires scheduled wakes |
 | `crow-cli install crow` | build the IDE `.deb`, `dpkg -i` it, install the agent TUI — from a clone, since that is where the build lives |
 
@@ -241,43 +241,30 @@ mcpServers:
 At `session/new` the agent merges this supply with whatever its client sent — a client entry replaces a same-named config entry, everything else lands beside it — so a third-party client can layer its own servers on top of crow's without displacing them. Two switches change who owns the supply:
 
 - `--no-default-tool` drops config.yaml's servers from every session, so the session's tools are exactly the ones its client sent. That is what makes an agent generic by construction rather than by prompt: a conductor whose only arm is the MCP server it was handed cannot reach for `execute` and go off script.
-- An `agent_servers` entry may carry its own `mcpServers`, which *replaces* the global supply for that agent only — that is how a v2 agent gets `crow-mcp2` without changing what the v1 sessions on the same box are handed.
+- An `agent_servers` entry may carry its own `mcpServers`, which *replaces* the global supply for that agent only — `{}` for an agent handed no tools, or a different server for one agent without changing what the sessions on the same box are handed.
 
-One binary serves two tool surfaces:
+### `crow-cli mcp` — one tool: the `execute` kernel
 
-### `crow-cli mcp` — the flat tool set (ACP v1)
-
-| Tool | What it does |
-|------|--------------|
-| `read` / `write` / `edit` | File access — `edit` does precise, fuzzy-matched string replacement |
-| `terminal` | Run shell commands in the workspace |
-| `execute` | The persistent IPython kernel (below) |
-| `web_search` / `web_fetch` | Search the web (via SearXNG) and fetch pages as markdown |
-| `capture_webcam` / `read_image_file` | Vision input |
-| `list_sessions` / `query_memory` / `query_session` | Memory |
-| `task` | Launch, re-prompt and cancel subagents |
-
-`--include-tools` narrows it to an allowlist (spawn the server several times to get several servers out of one codebase), `--transport http` serves it as a streamable HTTP service, and `--list-tools` prints the names.
-
-### `crow-cli mcp2` — `execute`, and only `execute` (ACP v2)
-
-The v2 surface is one tool: a **persistent IPython kernel** that survives the whole session. Variables, imports, open handles and cwd carry from one cell to the next, so work is written as successive cells rather than as one-shot shell invocations — and crow's capabilities are ambient inside it, bound by a prelude as lazy facades:
+The MCP surface is one tool: `execute`, a **persistent IPython kernel** that survives the whole session. Variables, imports, open handles and cwd carry from one cell to the next, so work is written as successive cells rather than as one-shot shell invocations — and crow's capabilities are ambient inside it, bound by a prelude as lazy facades:
 
 | Subtool | What it does |
 |---------|--------------|
 | `fs` / `write` / `edit` | File access — read/stat/list, write, and precise edits that return a diff |
+| `proc` | Shell commands in the workspace — blocking `run`, detached `start`, then `ps` / `log` / `wait` / `kill` |
 | `web` | `search`, `fetch`, `run` (headless browser), `close` |
 | `memory` | Read-only SQL over the whole session store |
 | `rlm` | Delegate a subtask to another model, blocking |
 | `vision` | Bring an image into the conversation |
 | `sg` | ast-grep: structural search and rewrite |
+| `blender` | Run bpy script files in the blender-harness venv, as processes |
 | `task` / `task_read` / `task_send` / `task_cancel` | Subagents and their mailboxes (v2 kernels) |
 | `goal_start` / `goal_done` / `goal_blocked` / `goal_reset` | The continuation loop that keeps a long sprint running (v2 kernels) |
+| `wake_in` / `wake_on` | Schedule your own wake, or sensor a process to wake when it exits (v2 kernels) |
 | `reload` | Re-bind the tool facades in place, without losing kernel state |
 
-`help(tool)` works out of the box on every one of them.
+`help(tool)` works out of the box on every one of them. There is no `--include-tools` — an allowlist over one tool has nothing to allow. `--transport http` serves the same server as a streamable HTTP service (`--host`, `--port`, default 2769), and `--list-tools` prints the served names (`execute`).
 
-> ⚠️ **Tool names are not namespaced.** `crow-cli mcp` registers `read`, `edit`, `terminal`, … — not `crow_read`. When you add your own MCP servers, watch for collisions.
+> ⚠️ **Tool names are not namespaced.** The server registers its tool as plain `execute`, not `crow-mcp_execute`. When you add your own MCP servers, watch for collisions.
 
 ### Persistence — SQL memory
 
@@ -314,10 +301,10 @@ agent_servers:
     command: uv
     args: ["--project", "~/.agents/crow/src/crow-cli", "run", "crow-cli", "acp2"]
     mcpServers:
-      crow-mcp2:
+      crow-mcp:
         transport: stdio
         command: crow-cli
-        args: [mcp2]
+        args: [mcp]
 ```
 
 The first model is the default; the top `agent_servers` entry is the agent a bare `crow-cli run` drives. Every entry is a command honored exactly as written — crow never substitutes its own agent for a configured one. `protocol` is optional: leave it out and the client asks the agent at `initialize`, then drives whatever it answers, so an entry cannot disagree with its own agent.
@@ -354,8 +341,7 @@ src/crow_cli/agent/       the v1 agent: session, tools, MCP client, memory
 src/crow_cli/agent2/      the v2 agent: the execute-kernel driver
 src/crow_cli/client/      the v1 client (`crow-cli run`)
 src/crow_cli/client2/     the v2 client
-src/crow_cli/mcp/         the flat MCP tool server (`crow-cli mcp`)
-src/crow_cli/mcp2/        the execute-only MCP server (`crow-cli mcp2`)
+src/crow_cli/mcp/         the MCP server (`crow-cli mcp`): the `execute` kernel, editor engine, memory
 src/crow_cli/tools/       the in-kernel subtools the prelude binds
 src/crow_cli/config/      config loading, defaults, overrides (shared by every layer)
 src/crow_cli/memory/      shared SQL persistence (sqlite default, PostgreSQL supported)
