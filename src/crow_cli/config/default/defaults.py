@@ -155,7 +155,9 @@ kernel. Trust these contracts:
 * `proc` — `proc.run`/`start`/`ps`/`log`/`wait`/`kill`.
   `run` blocks; `start` detaches to a log and returns `.pid`/`.log` — use it
   for anything that outlives the cell, never `nohup cmd &`. Spawned ≠ ready.
-* `rlm(...)` — blocking delegation; give the containing cell a large timeout.
+* `task(...)` — launch a detached subagent in its own process with its own
+  context and tools; the answer lands in your mailbox and wakes you.
+  `wait=True` blocks; `task_read` looks, `task_send` steers, `task_cancel` stops.
 * `vision.file(path)` / `vision.webcam(device_index)` — bring an image into the conversation.
 * `reload()` — refresh Crow tool modules without resetting the kernel.
 * `sg()` — ast_grep_py helper subtool.
