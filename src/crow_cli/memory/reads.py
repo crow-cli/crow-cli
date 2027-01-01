@@ -11,6 +11,7 @@ from .models import (
     GOAL_ACTIVE,
     Agent,
     Goal,
+    KataHandoff,
     Message,
     Prompt,
     SubtoolCall,
@@ -223,6 +224,38 @@ def latest_task_attempt(engine, task_id: str) -> TaskAttempt | None:
             .order_by(TaskAttempt.attempt.desc())
             .first()
         )
+
+
+def kata_handoff_dict(row: KataHandoff) -> dict:
+    """One handoff row as a plain dict (rows detach on session close)."""
+    return {
+        "issue_uid": row.issue_uid,
+        "issue_ref": row.issue_ref or "",
+        "task_id": row.task_id,
+        "attempt": int(row.attempt),
+        "delegation_id": row.delegation_id or "",
+        "report_comment_uid": row.report_comment_uid or "",
+        "reported_at": row.reported_at or "",
+        "baseline": row.baseline or "",
+    }
+
+
+def kata_handoffs(
+    engine, *, issue_uid: str | None = None, task_id: str | None = None
+) -> list[dict]:
+    """Handoff rows, oldest first, filtered by issue and/or task.
+
+    ``issue_uid`` is the scoping key (or the ref when the Kata build has no
+    uids); a task id narrows it to one delegation's attempts.
+    """
+    with Session(engine) as db:
+        q = db.query(KataHandoff)
+        if issue_uid is not None:
+            q = q.filter_by(issue_uid=issue_uid)
+        if task_id is not None:
+            q = q.filter_by(task_id=task_id)
+        rows = q.order_by(KataHandoff.id).all()
+        return [kata_handoff_dict(r) for r in rows]
 
 
 def reconcile_attempts(engine, owner_session: str) -> tuple[list[dict], list[dict]]:

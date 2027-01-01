@@ -133,6 +133,36 @@ class TaskAttempt(Base):
     report_note = Column(Text, nullable=True)
 
 
+class KataHandoff(Base):
+    """Local review state for one Kata checklist-handoff attempt.
+
+    Not plan data, and never written back to Kata: the issue's metadata is the
+    source of truth for the checklist. A row remembers what an attempt's report
+    left behind — the Kata comment UID it posted, when, and the checklist
+    (item id -> done) at that moment — so the lead can be told what changed
+    since, and so crow's own report comments are recognised by UID rather than
+    by their text. One row per (task_id, attempt); ``issue_uid`` scopes
+    comparisons to one issue (falling back to the ref when the Kata build
+    exposes no uid). Nothing here is a claim of ownership: Kata remains the
+    only authority on who owns or changed an issue.
+    """
+
+    __tablename__ = "kata_handoffs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    issue_uid = Column(Text, nullable=False, index=True)
+    issue_ref = Column(Text, nullable=False, default="")
+    task_id = Column(Text, nullable=False, index=True)
+    attempt = Column(Integer, nullable=False, default=1)
+    delegation_id = Column(Text, nullable=True)
+    #: UID of the ``[crow <task> attempt <n> ...]`` comment this report posted.
+    report_comment_uid = Column(Text, nullable=True)
+    #: That comment's ``created_at`` (Kata's clock), for display ordering.
+    reported_at = Column(Text, nullable=True)
+    #: JSON object ``{"item_id": true|false}`` from the checklist at report time.
+    baseline = Column(Text, nullable=True)
+
+
 class TaskDelivery(Base):
     """Durable mailbox: completions land here THE MOMENT they arrive
     (inserted in the SAME commit as the task's status flip). The agent

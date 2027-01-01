@@ -477,6 +477,25 @@ def test_a_cancelled_note_is_appended():
     assert noted.text.endswith("the row had been orphaned")
 
 
+def test_attempts_render_their_report_note_and_omit_it_when_blank():
+    """The reason a report did not stick (unacknowledged, refused auto-close)
+    belongs on the attempt line; a blank note must not leave empty parens."""
+    r = TaskResult(
+        task_id="task-4", status="completed", session_id="c",
+        result="done", waited=True,
+        attempts=[
+            {"attempt": 1, "status": "failed", "plan_item_id": "step-2",
+             "report_note": "auto-close refused: step 3 is still open"},
+            {"attempt": 2, "status": "running", "report_note": "  "},
+        ],
+    )
+    assert "attempts:" in r.text
+    assert ("  #1 failed item step-2 unreported"
+            " (auto-close refused: step 3 is still open)") in r.text
+    assert "  #2 running" in r.text
+    assert "()" not in r.text
+
+
 def test_the_answer_is_windowed_in_text_not_in_the_object():
     r = TaskResult(task_id="task-4", status="completed", session_id="c",
                    result="x" * 6000, waited=True)

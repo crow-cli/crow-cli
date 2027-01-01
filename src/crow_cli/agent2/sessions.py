@@ -55,6 +55,7 @@ from crow_cli.ext import (
     AgentHooks,
     Outcome,
     SessionRef,
+    context_text,
     invoke,
     load_agent_extensions,
     merge_agent_hooks,
@@ -489,9 +490,19 @@ class SessionRegistry:
             )
         return outcome
 
-    async def announce_resume(self, session: AgentSession) -> None:
-        """Fire the session_resume hook for a session being re-attached."""
-        await self._fire("session_resume", session_ref(session, "resume", engine=self.engine))
+    async def announce_resume(self, session: AgentSession) -> str:
+        """Fire the session_resume hook; return the accepted refresh, if any.
+
+        The refresh is a complete current snapshot: the extension is asked to
+        supersede its open-time context, not to amend it. Returning it lets
+        ``CrowAgentV2.resume_session`` persist and deliver it as a synthetic
+        user message without starting a model turn. A refused or unavailable
+        hook still reattaches the session — it just has no refresh to attach.
+        """
+        outcome = await self._fire(
+            "session_resume", session_ref(session, "resume", engine=self.engine)
+        )
+        return context_text(outcome)
 
     # -- creation / provisioning -------------------------------------------
 
@@ -525,10 +536,7 @@ class SessionRegistry:
             kind="new",
             engine=self.engine,
         )
-        outcome = await self._fire("session_new", new_ref)
-        extension_context = ""
-        if outcome is not None and outcome.status == "accepted":
-            extension_context = str(outcome.data.get("context") or "")
+        extension_context = context_text(await self._fire("session_new", new_ref))
 
         system_prompt = self.system_prompt(self.config, cwd, session_id)
         if extension_context:
@@ -641,12 +649,7 @@ class SessionRegistry:
         new_ref = session_ref(
             forked, "fork", engine=self.engine, parent_session_id=session_id
         )
-        outcome = await self._fire("session_fork", new_ref, source_ref)
-        context = (
-            str(outcome.data.get("context") or "")
-            if outcome is not None and outcome.status == "accepted"
-            else ""
-        )
+        context = context_text(await self._fire("session_fork", new_ref, source_ref))
         if context:
             # The fork inherits the source's system prompt (and with it the
             # open-time snapshot); the fresh snapshot lands as a user message

@@ -1,5 +1,6 @@
 """Write path: messages, agents, prompts, goals."""
 
+import json
 import uuid
 
 from sqlalchemy import text
@@ -16,6 +17,7 @@ from .models import (
     GOAL_BUDGET_LIMITED,
     Agent,
     Goal,
+    KataHandoff,
     Message,
     Prompt,
     SessionTab,
@@ -53,6 +55,43 @@ def add_message(
         fts.insert_fts(db, engine, row.id, agent_id, row.role, fork_idx, message_text(stored))
         db.commit()
         return row.id
+
+
+def record_kata_handoff(
+    engine,
+    *,
+    issue_uid: str,
+    issue_ref: str,
+    task_id: str,
+    attempt: int,
+    delegation_id: str = "",
+    report_comment_uid: str = "",
+    reported_at: str = "",
+    baseline: dict[str, bool] | None = None,
+) -> None:
+    """Record (or overwrite) one handoff attempt's local review state.
+
+    ``baseline`` is the checklist as the attempt's report left it — None when
+    it could not be read, which readers must treat as "no baseline", never as
+    an empty checklist.
+    """
+    payload = json.dumps(baseline, sort_keys=True) if baseline is not None else None
+    with Session(engine) as db:
+        row = (
+            db.query(KataHandoff)
+            .filter_by(task_id=task_id, attempt=attempt)
+            .first()
+        )
+        if row is None:
+            row = KataHandoff(task_id=task_id, attempt=attempt)
+            db.add(row)
+        row.issue_uid = issue_uid
+        row.issue_ref = issue_ref
+        row.delegation_id = delegation_id or None
+        row.report_comment_uid = report_comment_uid or None
+        row.reported_at = reported_at or None
+        row.baseline = payload
+        db.commit()
 
 
 def create_agent(engine, **fields) -> None:

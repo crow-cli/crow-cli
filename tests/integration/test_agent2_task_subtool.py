@@ -27,6 +27,13 @@ import redis
 import redis.asyncio as aioredis
 
 from crow_cli.client2 import subagent as subagent_mod
+from crow_cli.ext import (
+    ExtensionConfig,
+    KernelHooks,
+    LoadedExtension,
+    Outcome,
+    merge_kernel_hooks,
+)
 from crow_cli.memory import (
     create_agent,
     create_database,
@@ -34,7 +41,12 @@ from crow_cli.memory import (
     list_agents,
     set_agent_mcp_servers,
 )
-from crow_cli.memory.reads import get_task, owner_tasks, pending_deliveries
+from crow_cli.memory.reads import (
+    get_task,
+    owner_tasks,
+    pending_deliveries,
+    task_attempts,
+)
 from crow_cli.tools.register import begin_cell, clear, pending
 from crow_cli.tools.results import TaskError, TaskResult
 from crow_cli.tools.task_tool import (
@@ -58,7 +70,7 @@ turn progresses, so ``_child_answer`` reads a real trunk chain rather than
 something the test arranged behind its back.
 
 Directives ride the prompt, before a ``|``: ``slow:N`` sleeps, ``hang`` never
-idles, ``die`` exits hard mid-turn.
+idles, ``die`` exits hard mid-turn, ``finish-two`` reports the first two open IDs.
 """
 
 import asyncio
@@ -92,7 +104,7 @@ def report(task):
         sys.stderr.flush()
 
 
-def remember(session_id, text):
+def remember(session_id, text, answer):
     """Persist the turn the way a real crow child does, and return its index.
 
     The next trunk ``agent_idx`` is computed rather than counted in-process:
@@ -112,7 +124,7 @@ def remember(session_id, text):
         add_message(
             engine, agent_id,
             {"role": "assistant",
-             "content": [{"type": "text", "text": "pong: " + text}]},
+             "content": [{"type": "text", "text": answer}]},
         )
         return idx
     finally:
@@ -165,7 +177,14 @@ class ScriptedChild:
         # BASES and are not members of UpdateSessionNotification.update's
         # union, so sending one raises a ValidationError nobody retrieves.
         await self._send(session_id, s.RunningSessionStateUpdate())
+        answer = "pong: " + body
         for directive in directives:
+            if directive == "finish-two":
+                ids = [
+                    line[4:].split()[0] for line in body.splitlines()
+                    if line.startswith("[ ] ")
+                ]
+                answer = " ".join(ids[:2]) or "none"
             if directive == "die":
                 say("dying")
                 os._exit(3)
@@ -179,10 +198,10 @@ class ScriptedChild:
             session_id,
             s.AgentMessageChunk(
                 message_id="m-%s" % session_id,
-                content=s.TextContentBlock(text="pong: " + body),
+                content=s.TextContentBlock(text=answer),
             ),
         )
-        idx = remember(session_id, body)
+        idx = remember(session_id, body, answer)
         say("turn %d done for %s" % (idx, session_id))
         await self._send(session_id, s.IdleSessionStateUpdate(stop_reason="end_turn"))
 
@@ -679,3 +698,65 @@ async def test_a_dead_bus_costs_latency_and_nothing_else(tmp_path, monkeypatch):
         assert row.status == "completed"
         assert row.result == "pong: count the files"
         assert len(pending_deliveries(engine, OWNER)) == 1
+
+
+async def test_extension_context_reaches_only_the_child_prompt(tmp_path, monkeypatch):
+    """The extension context rides the child's turn, not the stored prompt.
+
+    ``TaskResult.prompt`` and every attempt row keep the caller's text: the
+    context is appended only to the prompt the child is sent, so a later
+    ``task_read``/mailbox message never mistakes extension context for the
+    job the caller gave.
+    """
+    async def context(intent):
+        return Outcome.accepted(context=f"steps for turn {intent.attempt}")
+
+    async def bound(binding):
+        return await context(binding.intent)
+
+    hooks = KernelHooks(task_bound=bound, task_check=context)
+    monkeypatch.setattr("crow_cli.tools.task_tool._extension_hooks", lambda: hooks)
+    async with in_kernel(tmp_path, monkeypatch) as (engine, _):
+        first = await task("one", plan_item_id="kg22", wait=False)
+        assert first.prompt == "one"
+        await reaped(_live()[first.session_id])
+        assert get_task(engine, first.task_id).result == "pong: one\n\nsteps for turn 1"
+
+        second = await task_send(first.task_id, "two", wait=False)
+        assert second.prompt == "two"
+        await reaped(_live()[second.session_id])
+        row = get_task(engine, first.task_id)
+        assert row.prompt == "one"
+        assert row.result == "pong: two\n\nsteps for turn 2"
+        assert [a.prompt for a in task_attempts(engine, first.task_id)] == ["one", "two"]
+
+
+async def test_a_non_string_context_fails_the_bind_gate(tmp_path, monkeypatch):
+    """Through ``merge_kernel_hooks`` (the production seam) a non-string
+    context is an unavailable gate: the task row goes terminal, nothing is
+    delivered, and the error names the gate and its reason."""
+    async def bad_bound(binding):
+        return Outcome.accepted(context={"what": 1})
+
+    loaded = {
+        "bad": LoadedExtension(
+            name="bad",
+            config=ExtensionConfig(name="bad", module="bad"),
+            kernel_hooks=KernelHooks(task_bound=bad_bound),
+        )
+    }
+    hooks = merge_kernel_hooks(loaded)
+    monkeypatch.setattr("crow_cli.tools.task_tool._extension_hooks", lambda: hooks)
+    async with in_kernel(tmp_path, monkeypatch) as (engine, _):
+        with pytest.raises(
+            TaskError, match="task_bound unavailable: extension context must be a string"
+        ):
+            await task("one", plan_item_id="kg22", wait=False)
+        row = get_task(engine, "task-1")
+        assert row.status == "failed"
+        assert "extension context must be a string" in row.result
+        [attempt] = task_attempts(engine, "task-1")
+        assert attempt.status == "failed"
+        assert "extension context must be a string" in attempt.result
+        assert pending_deliveries(engine, OWNER) == []
+        assert _live() == {}
