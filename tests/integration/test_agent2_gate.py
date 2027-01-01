@@ -1293,6 +1293,85 @@ async def test_cancel_mid_stream_is_confirmed_by_an_idle(tmp_path):
         assert history[-1]["content"] == "partial "
 
 
+def truncated(*pieces: str) -> list[Chunk]:
+    """A response the provider cut off at the output-token ceiling.
+
+    ``finish_reason="length"`` is the one thing that separates this from a
+    model that chose to stop: the text that arrived is the first part of an
+    answer. Nothing in v2 read it before, so this became a final answer that
+    ended mid-sentence and an idle that said end_turn.
+    """
+    chunks = text(*pieces)
+    chunks[-1] = Chunk(
+        choices=[Choice(delta=Delta(content=pieces[-1]), finish_reason="length")]
+    )
+    return chunks
+
+
+async def test_a_length_truncated_answer_is_continued_not_handed_over(tmp_path):
+    """A cut-off response resumes mid-turn; the client sees one answer.
+
+    The turn does NOT go idle on ``length``: the loop injects a user turn
+    asking for the rest (echoed on the wire, because the client must see the
+    input it did not type) and calls the model again. What the client
+    receives is one answer streamed in two halves and one idle that ends it.
+    """
+    script = [truncated("The answer begins, and then"), text(" it finishes here.")]
+    async with gate(tmp_path, script) as g:
+        await g.new_session()
+        await g.wait_for_idle(1)
+
+        await g.prompt(v2.schema.TextContentBlock(text="explain the thing"))
+        await g.wait_for_idle(2)
+
+        # One turn, one idle: the truncation did not end it.
+        assert len(g.idles()) == 2
+        assert g.idles()[1]["stopReason"] == "end_turn"
+
+        # The model was asked twice, and the second request carried the nudge
+        # as a user turn — otherwise it has nothing to continue from.
+        assert len(g.llm.calls) == 2
+        nudge = g.llm.calls[1]["messages"][-1]
+        assert nudge["role"] == "user"
+        assert "cut off by the output-token limit" in nudge["content"]
+
+        # The nudge reached the client too: it is a user_message_chunk, which
+        # is the wire's way of saying "the model was told something you did
+        # not type".
+        assert any(
+            "cut off by the output-token limit" in (u.get("content") or {}).get("text", "")
+            for u in g.of_kind("user_message_chunk")
+        )
+
+        # Both halves are persisted, in order, as separate assistant messages.
+        history = await g.history()
+        assert history[-1]["role"] == "assistant"
+        assert "".join(
+            m["content"]["text"] if isinstance(m["content"], list) else m["content"]
+            for m in history
+            if m["role"] == "assistant"
+        ) == "The answer begins, and then it finishes here."
+
+
+async def test_a_truncated_answer_stops_resuming_after_the_bound(tmp_path):
+    """A model that stops for length every time is not a loop to spin in.
+
+    :data:`MAX_TRUNCATION_CONTINUATIONS` bounds the resume: past it the turn
+    ends on what arrived rather than asking again forever.
+    """
+    from crow_cli.agent2.react import MAX_TRUNCATION_CONTINUATIONS
+
+    scripts = [truncated(f"piece {i} ") for i in range(MAX_TRUNCATION_CONTINUATIONS + 1)]
+    async with gate(tmp_path, scripts) as g:
+        await g.new_session()
+        await g.wait_for_idle(1)
+        await g.prompt(v2.schema.TextContentBlock(text="rambly"))
+        await g.wait_for_idle(2)
+
+        assert len(g.llm.calls) == MAX_TRUNCATION_CONTINUATIONS + 1
+        assert g.idles()[1]["stopReason"] == "end_turn"
+
+
 async def test_a_prompt_for_an_unknown_session_is_a_json_rpc_error(tmp_path):
     """v2's PromptResponse is empty, so an error is the only channel left.
 
