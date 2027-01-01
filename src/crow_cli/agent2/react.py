@@ -353,7 +353,7 @@ async def _extension_after_compact(
     """
     if deps.agent_hooks is None or deps.agent_hooks.session_compacted is None:
         return
-    from crow_cli.ext import invoke, session_ref
+    from crow_cli.ext import context_text, invoke, session_ref
 
     old_ref = session_ref(ctx.session, "compact", engine=engine)
     new_ref = session_ref(new_session, "compact", engine=engine)
@@ -365,7 +365,7 @@ async def _extension_after_compact(
             "session_compacted -> %s: %s", outcome.status, outcome.reason
         )
         return
-    text = str(outcome.data.get("context") or "")
+    text = context_text(outcome)
     if not text:
         return
     # Same shape as a mailbox delivery: a synthetic user message echoed to the

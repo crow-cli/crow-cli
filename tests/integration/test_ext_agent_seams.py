@@ -34,6 +34,7 @@ EVENTS = []
 
 def agent_hooks(settings):
     marker = settings["marker"]
+    resume_context = settings.get("resume", False)
 
     async def new(ref):
         EVENTS.append({
@@ -65,6 +66,15 @@ def agent_hooks(settings):
             context=f"{marker}:compact:{old_ref.agent_id}->{new_ref.agent_id}"
         )
 
+    async def resume(ref):
+        EVENTS.append({
+            "hook": "resume", "kind": ref.kind, "session_id": ref.session_id,
+            "agent_id": ref.agent_id, "cwd": ref.cwd,
+        })
+        if resume_context:
+            return Outcome.accepted(context=f"{marker}:resume:{ref.session_id}")
+        return Outcome.accepted()
+
     async def ack(ref):
         EVENTS.append({
             "hook": ref.kind, "kind": ref.kind, "session_id": ref.session_id,
@@ -74,7 +84,7 @@ def agent_hooks(settings):
 
     return AgentHooks(
         session_new=new,
-        session_resume=ack,
+        session_resume=resume,
         session_fork=fork,
         session_compacted=compact,
         session_close=ack,
@@ -90,7 +100,7 @@ def write_ext_module(tmp_path, monkeypatch) -> str:
     return name
 
 
-def ext_config(tmp_path, module: str, marker: str) -> Config:
+def ext_config(tmp_path, module: str, marker: str, **extra) -> Config:
     root = tmp_path / "config"
     root.mkdir(parents=True, exist_ok=True)
     (root / ".env").write_text("API_KEY=gate-key\n")
@@ -105,7 +115,10 @@ def ext_config(tmp_path, module: str, marker: str) -> Config:
                 },
                 "models": {"gate-model": {"provider": "gate-provider", "model": "gate-model-id"}},
                 "extensions": {
-                    "fake": {"module": module, "settings": {"marker": marker}}
+                    "fake": {
+                        "module": module,
+                        "settings": {"marker": marker, **extra},
+                    }
                 },
             }
         )
@@ -242,3 +255,88 @@ async def test_resume_and_close_hooks_are_told_about_the_session(tmp_path, monke
         assert [e["session_id"] for e in resumes] == [sid]
         assert [e["session_id"] for e in closes] == [sid]
         assert closes[0]["kind"] == "close"
+
+        # This extension's resume hook is a bare ack: no context means no
+        # synthetic message and nothing on the wire.
+        assert g.of_kind("user_message_chunk") == []
+        assert all(
+            m.get("role") != "user" for m in await g.history_of(f"{sid}-1-1")
+        )
+
+
+async def test_resume_context_lands_as_a_user_message_without_a_turn(
+    tmp_path, monkeypatch
+):
+    """A resume refresh is persisted and shown, but starts no model turn.
+
+    The hook's context is a complete current snapshot, carried the way
+    compaction carries its context: a synthetic user message in the
+    transcript, echoed to the client, which the next prompt sends to the
+    model. Reattaching again with no change must not append it twice.
+    """
+    name = write_ext_module(tmp_path, monkeypatch)
+    marker = "EXT-RESUME"
+    config = ext_config(tmp_path, name, marker, resume=True)
+    scripts = [text("answer") + [usage(2)], text("again") + [usage(2)]]
+    async with gate(tmp_path, scripts, config) as g:
+        await g.new_session()
+        await g.wait_for_idle(1)
+        sid = g.session_id
+        await g.prompt(v2.schema.TextContentBlock(text="first"))
+        await g.wait_for_idle(2)
+        calls_before = len(g.llm.calls)
+
+        await g.resume_session()
+        expected = f"{marker}:resume:{sid}"
+        chunks = g.of_kind("user_message_chunk")
+        assert [c["content"]["text"] for c in chunks] == [expected]
+
+        history = await g.history()
+        assert [m["role"] for m in history] == [
+            "system", "user", "assistant", "user",
+        ]
+        assert expected in as_text(history[-1])
+        assert len(g.llm.calls) == calls_before, "resume started a model turn"
+
+        # Nothing changed: a second reattach reuses the snapshot already at
+        # the tail instead of stacking another copy.
+        await g.resume_session()
+        assert len(g.of_kind("user_message_chunk")) == 1
+        history = await g.history()
+        assert [m["role"] for m in history] == [
+            "system", "user", "assistant", "user",
+        ]
+
+        # The next turn's model call sees the refresh in its history.
+        await g.prompt(v2.schema.TextContentBlock(text="second"))
+        await g.wait_for_idle(3)
+        sent = g.llm.calls[1]["messages"]
+        assert any(
+            expected in as_text(m) for m in sent if m["role"] == "user"
+        ), "the resume refresh was not sent to the model"
+
+
+async def test_resume_refresh_with_replay_is_replayed_not_duplicated(
+    tmp_path, monkeypatch
+):
+    """With ``replayFrom`` the refresh joins the transcript before the replay,
+    so the client gets it as part of the replayed history — one user_message
+    upsert, not that plus a stray chunk."""
+    name = write_ext_module(tmp_path, monkeypatch)
+    marker = "EXT-REPLAY"
+    config = ext_config(tmp_path, name, marker, resume=True)
+    async with gate(tmp_path, [text("answer") + [usage(2)]], config) as g:
+        await g.new_session()
+        await g.wait_for_idle(1)
+        sid = g.session_id
+        await g.prompt(v2.schema.TextContentBlock(text="first"))
+        await g.wait_for_idle(2)
+
+        await g.resume_session(replay=True)
+        expected = f"{marker}:resume:{sid}"
+        assert g.of_kind("user_message_chunk") == []
+        whole = [u for u in g.of_kind("user_message") if expected in json.dumps(u)]
+        assert len(whole) == 1, g.of_kind("user_message")
+        history = await g.history()
+        assert history[-1]["role"] == "user"
+        assert expected in as_text(history[-1])

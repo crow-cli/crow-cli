@@ -179,6 +179,33 @@ def wants_replay(replay_from: Any) -> bool:
     return True
 
 
+def _content_text(content: Any) -> str:
+    """The text of a persisted message's content (a string or text blocks)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            b.get("text", "")
+            for b in content
+            if isinstance(b, dict) and b.get("type") == "text"
+        )
+    return ""
+
+
+def _last_message_is(messages: list[dict], text: str) -> bool:
+    """Whether the session's last visible message already carries ``text``.
+
+    Resume refreshes are complete snapshots; reattaching without any change
+    must not append the same block again and again. Comparing against the tail
+    of the active history (not a flag) is what makes compaction and plain
+    reattach agree: after a compact→resume round trip the snapshot the
+    successor got IS the last message.
+    """
+    if not messages or not text.strip():
+        return False
+    return _content_text(messages[-1].get("content")).strip() == text.strip()
+
+
 class CrowAgentV2:
     """One agent process, many sessions, one connection at a time.
 
@@ -434,9 +461,19 @@ class CrowAgentV2:
                 "supply it came up with", session_id,
             )
         await self.sessions.provision(session, mcp_servers)
-        await self.sessions.announce_resume(session)
+        refresh = await self.sessions.announce_resume(session)
         await self._advertise_commands(session_id)
-        if wants_replay(replay_from):
+        replaying = wants_replay(replay_from)
+        if refresh and not _last_message_is(session.messages, refresh):
+            # A resume refresh is a complete current snapshot, carried the way
+            # compaction carries its context: persisted as a synthetic user
+            # message so history and the client both have it, and visible to
+            # the next prompt. No model turn starts here — resume reattaches.
+            await session.add_message({"role": "user", "content": refresh})
+            if not replaying:
+                emitter = self.sessions.emitter_for(session_id)
+                await emitter.user_chunk(emitter.start_message(), refresh)
+        if replaying:
             await replay(
                 self.sessions.emitter_for(session_id),
                 session.messages,

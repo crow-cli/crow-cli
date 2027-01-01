@@ -789,7 +789,8 @@ class TaskResult(ToolResult):
     poked: bool = False
     #: Attempt rows (dicts) — populated by ``task_read`` with a ref, empty
     #: everywhere else. Each carries delegation_id, plan_item_id, attempt
-    #: number, status, and the extension outbox watermark (reported_at).
+    #: number, status, the extension outbox watermark (reported_at), and
+    #: report_note — why a report is unacknowledged or an auto-close refused.
     attempts: list[dict] = field(default_factory=list)
 
     # A task is orchestration, and ACP has no kind for "something else is
@@ -863,6 +864,9 @@ class TaskResult(ToolResult):
                 bits.append("reported")
             elif a.get("status") != "running":
                 bits.append("unreported")
+            report_note = str(a.get("report_note") or "").strip()
+            if report_note:
+                bits.append(f"({report_note})")
             lines.append("  " + " ".join(bits))
         return "\n".join(lines)
 

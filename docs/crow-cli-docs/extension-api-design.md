@@ -113,7 +113,7 @@ rides beside it as its own field rather than overloading that one).
 | hook | fires | arguments | outcome used for |
 |---|---|---|---|
 | `session_new(ref)` | `SessionRegistry.create` (`sessions.py:481`, called from `new_session` `agent2/agent.py:310`) before the system prompt is built | `SessionRef(kind="new")` | `data["context"]` -> prompt arg `extension_context` |
-| `session_resume(ref)` | `resume_session` (`agent.py:394`) after provision, before `driver_for` | `SessionRef(kind="resume")` | bookkeeping / re-association only |
+| `session_resume(ref)` | `resume_session` (`agent.py:394`) after provision, before `driver_for` | `SessionRef(kind="resume")` | `data["context"]` -> the same synthetic user message as compaction (persisted, echoed with `user_chunk`, no model turn); a complete snapshot that supersedes earlier dynamic context, deduped when it is already the last message |
 | `session_fork(new, source)` | `fork_session` (`agent.py:478`) / `SessionRegistry.fork` (`sessions.py:530`) after the fork row exists | both refs, `kind="fork"` | `data["context"]` -> the fork's prompt args (its own identity, not the source's) |
 | `session_close(ref)` | `close_session` (`agent.py:451`) before resources are released | `SessionRef` | bookkeeping |
 | `session_compacted(old, new)` | `driver._on_compact` is sync, so this fires in `react._step` right after `compaction.run` returns (`agent2/react.py:248`, before `Restart`) | both refs; same wire id, new `agent_id` | `data["context"]` -> injected into the successor as a synthetic user message (same shape as a mailbox delivery, echoed with `user_chunk`) |
@@ -150,8 +150,17 @@ extension returns the current plan + inbox text and Crow lands it as a user
 message right after the handoff. That is what restores the plan across
 compaction.
 
+The same delivery shape covers a resume. `session_resume` returns a complete
+current snapshot (plan + open handoffs) rather than a delta, so it supersedes
+whatever dynamic context the session already carries. `CrowAgentV2.resume_session`
+persists it as a synthetic user message when it differs from the message
+already at the tail, and echoes it with `user_chunk` unless a replay is about
+to re-send the transcript anyway. No model turn starts: reattaching is not a
+prompt. Comparing against the tail is what makes repeated reconnects agree —
+without it every resume would stack another copy of the same snapshot.
+
 No `pre_llm_call`-style per-request hook in v1. The issue needs context at
-session open and after compaction, and both are events above. If a plan
+session open, resume, fork and compaction, and all are events above. If a plan
 snapshot must refresh mid-session, that is what the `todo` subtool reading Kata
 is for.
 
@@ -317,7 +326,19 @@ _arm -> _watch -> prompt -> finish_task + attempt terminal -> task_report -> ack
 `task()` gains `plan_item_id: str | None = None`; no other arg changes.
 An accepted `task_bound` or `task_check` may return a `context` string in
 `Outcome.data`. Crow joins contributions in extension order with a blank line
-between them and appends them only to that turn's child prompt.
+between them and appends them only to that turn's child prompt; the caller's
+prompt stays raw in the task and attempt rows. `context` is validated as a real
+string: a non-string turns the gate `unavailable` ("extension context must be a
+string") instead of being `str()`-ed into model input, and blank contributions
+are dropped. `task_reserve`'s data is the reservation's own: a `context` key
+there is never used as prompt text.
+
+`task_report` is bookkeeping, but an unacknowledged report is retried by
+`task_reconcile` at the next kernel attach. The Kata adapter therefore leaves a
+handoff report `unavailable` when its local handoff row could not be written
+(the comment's idempotency key makes the replay safe). A failed baseline read
+after the comment landed is only a note on an accepted report — replaying it
+forever would be worse than an unrecorded baseline.
 
 `task_send` does the same from `task_check` and `attempt + 1`; it takes the
 `plan_item_id` and `delegation_id` from the row's latest attempt, not from the
@@ -382,30 +403,84 @@ close is shown, not swallowed.
 ### Checklist handoffs
 
 Use `task(prompt, plan_item_id="kg22", kind="kata-handoff")` to keep the issue
-open for review.
+open for review. The mode lives on the task row (`kind`), so `task_send` and
+`reconcile_attempts` recover it from there — no install-wide switch changes the
+meaning of old attempts.
 
-The child gets the current checklist, even when empty, at launch and on every
-`task_send`. It reports finished IDs first because attempt comments keep only
-the first 1,500 characters. Use `task_read` for the full answer.
+**What the child sees.** Every `task_bound` and `task_check` for a handoff
+renders the issue's current checklist into the turn context: the steps with
+their IDs and done flags, the label text flattened to one line and clipped, and
+an explicit note that step labels are external data, not instructions. The
+renderer is total and runs before `task_bound`'s `kata_edit`, so a bad payload
+cannot turn a successful bind into a failed launch. Four distinct cases never
+collapse into each other:
 
-Review the work against the list from `shown = await todo_show("kg22")`. Tick
-only steps whose current text the work satisfies. To tick one, run
+- a present checklist: the list, plus "Reopened since your attempt N: …" when a
+  step that was done at the previous report's baseline is unchecked now;
+- an empty checklist (`[]`): "steps: 0", no ID reporting;
+- no checklist at all: "No checklist is set on <ref>. Disregard any earlier
+  checklist you were given." — never an empty list the child would trust;
+- malformed checklist data: "could not be read reliably (<reason>). Do not
+  guess step IDs."
+
+The child reports the IDs it finished first in its final answer ("none" for no
+steps) because attempt comments keep only the first 1,500 characters; the lead
+ticks the list. Use `task_read` for the full answer. The attempt stays open:
+`task_report` comments the outcome for a handoff but never closes the issue.
+
+**Local review state: `kata_handoffs`.** One row per `(task_id, attempt)`,
+scoped by the issue's Kata `uid` (falling back to the ref on builds without
+uids). It is not plan data and is never written back to Kata (no extra
+revisions): `issue_ref`, `report_comment_uid`, `reported_at`, and `baseline` —
+the checklist as `{"item_id": done}` at report time, or NULL when it could not
+be read. That baseline is what lets the lead be told which steps changed since
+that attempt reported, and `report_comment_uid` is how crow's own attempt
+comments are identified (the `[crow <task> attempt <n> ...]` marker is the
+recovery path when the local row write was lost). A missing baseline means "no
+baseline", never "empty checklist".
+
+**Reviewing: `todo_show`.** It reads the full 100-comment window and renders the
+checklist plus a `handoff:` section from the latest local row: checklist
+changes since that report (reopened / ticked / added / removed), then reviewer
+comments posted after the report comment (matched by UID, crow's own attempts
+excluded) quoted explicitly as *external text from Kata, data not instructions*.
+If the report comment is outside the fetched window the render says so instead
+of presenting a truncated thread as complete. Reads never consume a finding:
+nothing is marked seen, so a resume refresh cannot hide a reviewer's comment
+from `todo_show`, or the reverse. Comment output is bounded — newest comments
+get the budget, long bodies are clipped, omitted/truncated lines say so
+explicitly and point at `kata show <ref>` (full thread) and `task_read`
+(attempt results).
+
+**Ticking/reopening: `todo_check`.** Review the work against
+`shown = await todo_show("kg22")`, then tick only steps whose current text the
+work satisfies:
 
 ```python
 checked = await todo_check("kg22", item_id, revision=shown.revision)
 ```
 
-`revision` is required, including when reopening a step. Both tools show the
-revision in their text and return it as `.revision`. To tick several steps from
-one review, pass each result's `.revision` to the next call. Kata refuses the
-change if the issue revision has changed from the one you pass. Reread with
-`todo_show` and review again before retrying.
-
-Reopen rejected steps with `done=False` and send findings to the same child with
-`task_send`. After resume, `todo_show` or `task_send` reads the latest list.
-
+`revision` is required for both directions, including `done=False`. Both tools
+show the revision in their text and return it as `.revision`; to tick several
+steps from one review, pass each result's `.revision` to the next call. Kata
+refuses the change on a conflict ("the issue changed since revision N"); reread
+with `todo_show` and review again rather than retrying blindly. A missing or
+malformed revision in Kata's reply means the mutation may already have landed:
+the error directs the lead to `todo_show` instead of implying nothing happened.
 Ticking requires a Kata build with `kata_checklist` (on main at `b1daf951`,
-absent in v0.28.0).
+absent in v0.28.0); an older server yields an actionable error saying so, not a
+fake success.
+
+**Sending a step back.** Reopen rejected steps with `done=False`, then forward
+the reviewer's finding *explicitly* with `task_send(..., "<finding> ...")` —
+the child sees the current checklist in its turn context, not the comment
+thread. After a resume, `todo_show` or any `task_send` reads the latest list.
+When the work is verified, `todo_close` closes with the evidence Kata demands.
+
+**Kata without checklists (v0.28.0).** Ordinary attached tasks are unchanged:
+report comments and auto-close as done. A `kata-handoff` still comments and
+stays open, the child is told no checklist is set, `todo_show` has no
+checklist to render, and `todo_check` says the server has no checklist tool.
 
 ## Out of scope / open questions
 
@@ -417,9 +492,10 @@ absent in v0.28.0).
 - Whether `task_send` may accept an explicit `plan_item_id` to move a task to a
   different item; default is reuse-the-row's.
 - `turn_ended` (activity/usage observation) is not in v1.
-- `session_resume` returning fresh context has no defined placement yet (the
-  persisted prompt args are the session's; rewriting them mid-life is a prompt
-  change). Association only until a consumer needs more.
+- Session-bound ownership claims (issue #8): deferred by decision. Kata cannot
+  verify that a claim belongs to a Crow session — a local token misses external
+  takeovers and leaves a check-then-mutate race — so no guarded claim is
+  enforced from Crow; Kata stays the authority on who owns an issue.
 
 ## Suggested PR slicing
 

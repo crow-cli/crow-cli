@@ -187,8 +187,11 @@ class KernelHooks:
 
     ``task_reserve`` / ``task_bound`` / ``task_check`` are gates: anything but
     ``accepted`` fails closed. Accepted ``task_bound`` and ``task_check`` data
-    may include a ``context`` string appended only to that turn's child prompt.
-    ``task_release`` / ``task_report`` /
+    may include a ``context`` string appended only to that turn's child prompt:
+    it must be a string (a non-string turns the gate unavailable), empty
+    contributions are dropped, and several extensions' contributions join in
+    order. ``task_reserve``'s data is the reservation's own: a ``context`` key
+    there is never used as prompt text. ``task_release`` / ``task_report`` /
     ``task_reconcile`` are bookkeeping: their outcome is recorded, never
     allowed to affect delivery of the task's answer.
     """
@@ -240,6 +243,23 @@ async def invoke(
             f"hook returned {type(outcome).__name__}, want Outcome"
         )
     return outcome
+
+
+def context_text(outcome: Optional[Outcome]) -> str:
+    """The accepted turn-context string an outcome carries, else ``""``.
+
+    Turn context is model input, so only a real string counts: ``str()`` of a
+    misconfigured extension's dict would put its repr in the prompt. The kernel
+    gates reject non-string context outright; this is the read side for the
+    session seams (new / resume / fork / compact), where a bad value means "no
+    context" rather than a broken session.
+    """
+    if outcome is None or outcome.status != "accepted":
+        return ""
+    text = outcome.data.get("context")
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    return text
 
 
 def _module_half(module: Any, attr: str, settings: dict[str, Any]) -> Any:
@@ -301,13 +321,29 @@ def _collect_context(hooks: list[Any], nargs: int) -> Optional[Callable[..., Awa
 
     async def composite(*args: Any) -> Outcome:
         parts = []
+        failure: Optional[Outcome] = None
         for hook in hooks:
             outcome = await invoke(hook, *args)
-            if outcome is not None and outcome.status == "accepted":
-                ctx = outcome.data.get("context")
-                if ctx:
-                    parts.append(str(ctx))
-        return Outcome.accepted(**({"context": "\n\n".join(parts)} if parts else {}))
+            if outcome is None:
+                continue
+            if outcome.status != "accepted":
+                # A session still opens/resumes/compacts without this
+                # extension's context; keep the failure so the caller logs it.
+                if failure is None:
+                    failure = outcome
+                continue
+            ctx = outcome.data.get("context")
+            if ctx is None:
+                continue
+            if not isinstance(ctx, str):
+                return Outcome.unavailable("extension context must be a string")
+            if ctx.strip():
+                parts.append(ctx)
+        if parts:
+            return Outcome.accepted(context="\n\n".join(parts))
+        if failure is not None:
+            return failure
+        return Outcome.accepted()
 
     return composite
 
@@ -338,9 +374,16 @@ def _gate(hooks: list[Any], *, context: bool = False) -> Optional[Callable[..., 
                 continue
             if outcome.status != "accepted":
                 return outcome
-            merged.update(outcome.data)
-            if context and (text := merged.pop("context", None)):
-                parts.append(str(text))
+            data = dict(outcome.data)
+            if context and "context" in data:
+                text = data.pop("context")
+                if not isinstance(text, str):
+                    return Outcome.unavailable(
+                        "extension context must be a string"
+                    )
+                if text.strip():
+                    parts.append(text)
+            merged.update(data)
         if parts:
             merged["context"] = "\n\n".join(parts)
         return Outcome.accepted(**merged)
@@ -379,7 +422,7 @@ def merge_agent_hooks(loaded: dict[str, LoadedExtension]) -> AgentHooks:
 
     return AgentHooks(
         session_new=_collect_context(hooks_for("session_new"), 1),
-        session_resume=_all_ack(hooks_for("session_resume")),
+        session_resume=_collect_context(hooks_for("session_resume"), 1),
         session_fork=_collect_context(hooks_for("session_fork"), 2),
         session_close=_all_ack(hooks_for("session_close")),
         session_compacted=_collect_context(hooks_for("session_compacted"), 2),

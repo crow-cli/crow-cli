@@ -27,6 +27,7 @@ from crow_cli.ext import (
     ReconcileBatch,
     SessionRef,
     TaskIntent,
+    context_text,
     invoke,
     load_agent_extensions,
     load_kernel_extensions,
@@ -265,6 +266,166 @@ async def test_report_bookkeeping_runs_all_and_acks_only_when_all_accept():
     outcome = await hooks.task_report(None)
     assert outcome.status == "unavailable"
     assert seen == ["ok", "down"]
+
+
+@pytest.mark.asyncio
+async def test_context_hooks_drop_blank_contributions_and_require_strings():
+    async def blank(_ref):
+        return Outcome.accepted(context="   ")
+
+    async def real(_ref):
+        return Outcome.accepted(context="steps")
+
+    mod_a = fake_module(
+        "fake_ext_unit_ctx_a",
+        agent_hooks=lambda s: AgentHooks(session_resume=blank),
+    )
+    mod_b = fake_module(
+        "fake_ext_unit_ctx_b",
+        agent_hooks=lambda s: AgentHooks(session_resume=real),
+    )
+    hooks = merge_agent_hooks(
+        load_agent_extensions(
+            {
+                "a": ExtensionConfig(name="a", module=mod_a.__name__),
+                "b": ExtensionConfig(name="b", module=mod_b.__name__),
+            }
+        )
+    )
+    outcome = await hooks.session_resume(SessionRef("s", "a", "/tmp", "resume"))
+    assert outcome.status == "accepted"
+    assert outcome.data["context"] == "steps"
+
+
+@pytest.mark.asyncio
+async def test_context_hooks_turn_a_non_string_context_into_unavailable():
+    async def bad(_ref):
+        return Outcome.accepted(context={"steps": 1})
+
+    mod = fake_module(
+        "fake_ext_unit_ctx_bad",
+        agent_hooks=lambda s: AgentHooks(session_resume=bad),
+    )
+    hooks = merge_agent_hooks(
+        load_agent_extensions(
+            {"bad": ExtensionConfig(name="bad", module=mod.__name__)}
+        )
+    )
+    outcome = await hooks.session_resume(SessionRef("s", "a", "/tmp", "resume"))
+    assert outcome.status == "unavailable"
+    assert outcome.reason == "extension context must be a string"
+
+
+@pytest.mark.asyncio
+async def test_context_hooks_keep_a_failure_only_when_nothing_was_accepted():
+    async def refused(_ref):
+        return Outcome.refused("no plan")
+
+    async def accepted(_ref):
+        return Outcome.accepted(context="snapshot")
+
+    mod_r = fake_module(
+        "fake_ext_unit_ctx_refused",
+        agent_hooks=lambda s: AgentHooks(session_resume=refused),
+    )
+    only = merge_agent_hooks(
+        load_agent_extensions({"r": ExtensionConfig(name="r", module=mod_r.__name__)})
+    )
+    outcome = await only.session_resume(SessionRef("s", "a", "/tmp", "resume"))
+    assert (outcome.status, outcome.reason) == ("refused", "no plan")
+
+    mod_a = fake_module(
+        "fake_ext_unit_ctx_ok",
+        agent_hooks=lambda s: AgentHooks(session_resume=accepted),
+    )
+    both = merge_agent_hooks(
+        load_agent_extensions(
+            {
+                "a": ExtensionConfig(name="a", module=mod_a.__name__),
+                "r": ExtensionConfig(name="r", module=mod_r.__name__),
+            }
+        )
+    )
+    outcome = await both.session_resume(SessionRef("s", "a", "/tmp", "resume"))
+    assert outcome.status == "accepted"
+    assert outcome.data["context"] == "snapshot"
+
+
+@pytest.mark.asyncio
+async def test_gate_drops_blank_context_and_rejects_a_non_string():
+    async def blank(arg):
+        return Outcome.accepted(a=1, context="  ")
+
+    async def real(arg):
+        return Outcome.accepted(b=2, context="steps")
+
+    mod = fake_module(
+        "fake_ext_unit_gctx1",
+        kernel_hooks=lambda s: KernelHooks(task_bound=blank),
+    )
+    mod2 = fake_module(
+        "fake_ext_unit_gctx2",
+        kernel_hooks=lambda s: KernelHooks(task_bound=real),
+    )
+    hooks = merge_kernel_hooks(
+        load_kernel_extensions(
+            {"a": {"module": mod.__name__}, "b": {"module": mod2.__name__}}
+        )
+    )
+    outcome = await hooks.task_bound(None)
+    assert outcome.status == "accepted"
+    assert outcome.data == {"a": 1, "b": 2, "context": "steps"}
+
+    async def bad(arg):
+        return Outcome.accepted(a=1, context={"x": 1})
+
+    mod3 = fake_module(
+        "fake_ext_unit_gctx3",
+        kernel_hooks=lambda s: KernelHooks(task_bound=bad),
+    )
+    hooks3 = merge_kernel_hooks(
+        load_kernel_extensions({"bad": {"module": mod3.__name__}})
+    )
+    outcome = await hooks3.task_bound(None)
+    assert outcome.status == "unavailable"
+    assert outcome.reason == "extension context must be a string"
+
+
+@pytest.mark.asyncio
+async def test_gate_refusal_after_earlier_context_refuses_the_whole_gate():
+    async def allow(arg):
+        return Outcome.accepted(context="steps", a=1)
+
+    async def refuse(arg):
+        return Outcome.refused("item closed")
+
+    mod = fake_module(
+        "fake_ext_unit_grefuse1",
+        kernel_hooks=lambda s: KernelHooks(task_bound=allow),
+    )
+    mod2 = fake_module(
+        "fake_ext_unit_grefuse2",
+        kernel_hooks=lambda s: KernelHooks(task_bound=refuse),
+    )
+    hooks = merge_kernel_hooks(
+        load_kernel_extensions(
+            {"a": {"module": mod.__name__}, "b": {"module": mod2.__name__}}
+        )
+    )
+    outcome = await hooks.task_bound(None)
+    assert outcome.status == "refused"
+    assert outcome.reason == "item closed"
+    assert outcome.data == {}
+
+
+def test_context_text_reads_only_accepted_nonblank_strings():
+    assert context_text(None) == ""
+    assert context_text(Outcome.refused("no")) == ""
+    assert context_text(Outcome.unavailable("down")) == ""
+    assert context_text(Outcome.accepted()) == ""
+    assert context_text(Outcome.accepted(context="   ")) == ""
+    assert context_text(Outcome.accepted(context={"x": 1})) == ""
+    assert context_text(Outcome.accepted(context="snapshot")) == "snapshot"
 
 
 # ---------------------------------------------------------------------------

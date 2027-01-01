@@ -27,7 +27,13 @@ import redis
 import redis.asyncio as aioredis
 
 from crow_cli.client2 import subagent as subagent_mod
-from crow_cli.ext import KernelHooks, Outcome
+from crow_cli.ext import (
+    ExtensionConfig,
+    KernelHooks,
+    LoadedExtension,
+    Outcome,
+    merge_kernel_hooks,
+)
 from crow_cli.memory import (
     create_agent,
     create_database,
@@ -694,7 +700,14 @@ async def test_a_dead_bus_costs_latency_and_nothing_else(tmp_path, monkeypatch):
         assert len(pending_deliveries(engine, OWNER)) == 1
 
 
-async def test_extension_context_only_reaches_the_child(tmp_path, monkeypatch):
+async def test_extension_context_reaches_only_the_child_prompt(tmp_path, monkeypatch):
+    """The extension context rides the child's turn, not the stored prompt.
+
+    ``TaskResult.prompt`` and every attempt row keep the caller's text: the
+    context is appended only to the prompt the child is sent, so a later
+    ``task_read``/mailbox message never mistakes extension context for the
+    job the caller gave.
+    """
     async def context(intent):
         return Outcome.accepted(context=f"steps for turn {intent.attempt}")
 
@@ -716,3 +729,34 @@ async def test_extension_context_only_reaches_the_child(tmp_path, monkeypatch):
         assert row.prompt == "one"
         assert row.result == "pong: two\n\nsteps for turn 2"
         assert [a.prompt for a in task_attempts(engine, first.task_id)] == ["one", "two"]
+
+
+async def test_a_non_string_context_fails_the_bind_gate(tmp_path, monkeypatch):
+    """Through ``merge_kernel_hooks`` (the production seam) a non-string
+    context is an unavailable gate: the task row goes terminal, nothing is
+    delivered, and the error names the gate and its reason."""
+    async def bad_bound(binding):
+        return Outcome.accepted(context={"what": 1})
+
+    loaded = {
+        "bad": LoadedExtension(
+            name="bad",
+            config=ExtensionConfig(name="bad", module="bad"),
+            kernel_hooks=KernelHooks(task_bound=bad_bound),
+        )
+    }
+    hooks = merge_kernel_hooks(loaded)
+    monkeypatch.setattr("crow_cli.tools.task_tool._extension_hooks", lambda: hooks)
+    async with in_kernel(tmp_path, monkeypatch) as (engine, _):
+        with pytest.raises(
+            TaskError, match="task_bound unavailable: extension context must be a string"
+        ):
+            await task("one", plan_item_id="kg22", wait=False)
+        row = get_task(engine, "task-1")
+        assert row.status == "failed"
+        assert "extension context must be a string" in row.result
+        [attempt] = task_attempts(engine, "task-1")
+        assert attempt.status == "failed"
+        assert "extension context must be a string" in attempt.result
+        assert pending_deliveries(engine, OWNER) == []
+        assert _live() == {}
