@@ -358,11 +358,16 @@ class StreamState:
     thinking: list[str] = field(default_factory=list)
     content: list[str] = field(default_factory=list)
     tool_calls: dict[int, dict] = field(default_factory=dict)
+    #: The provider's terminal finish reason (``stop``, ``length``, ...). The
+    #: last chunk that carried one wins. None when the stream never reported
+    #: one — a provider that omits it, or a stream that was cancelled.
+    finish_reason: Optional[str] = None
 
     def reset(self) -> None:
         self.thinking.clear()
         self.content.clear()
         self.tool_calls.clear()
+        self.finish_reason = None
 
 
 @dataclass
@@ -374,10 +379,21 @@ class Completion:
     tool_calls: list[dict]
     repaired: list[bool]
     usage: Optional[dict]
+    #: The provider's terminal finish reason, or None when it reported none.
+    finish_reason: Optional[str] = None
 
     @property
     def has_tools(self) -> bool:
         return bool(self.tool_calls)
+
+    @property
+    def truncated(self) -> bool:
+        """True when the provider stopped for length, not choice.
+
+        ``length`` means the output-token ceiling cut the message off. The
+        text that arrived is the first part of an answer, not the answer.
+        """
+        return self.finish_reason == "length"
 
 
 def _accumulate_chunk(chunk: Any, state: StreamState) -> list[tuple[str, Any]]:
@@ -390,7 +406,15 @@ def _accumulate_chunk(chunk: Any, state: StreamState) -> list[tuple[str, Any]]:
     """
     if not chunk.choices:
         return []
-    delta = chunk.choices[0].delta
+    choice = chunk.choices[0]
+    delta = choice.delta
+    # The terminal chunk carries the reason the model stopped. Nothing in v2
+    # read it, so a response cut off by the output-token ceiling (``length``)
+    # was indistinguishable from one the model chose to end (``stop``) — it
+    # became the final answer, mid-sentence, and the turn reported end_turn.
+    finish_reason = getattr(choice, "finish_reason", None)
+    if finish_reason:
+        state.finish_reason = finish_reason
     tokens: list[tuple[str, Any]] = []
 
     # OpenRouter sends the thinking in `reasoning`; most OpenAI-compatible
@@ -543,4 +567,5 @@ async def stream(
         tool_calls=calls,
         repaired=repaired,
         usage=usage,
+        finish_reason=state.finish_reason,
     )

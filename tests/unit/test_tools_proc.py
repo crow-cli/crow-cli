@@ -437,6 +437,21 @@ async def test_an_unknown_signal_raises():
         await proc.kill(pid=r.pid, sig="NUKE")
 
 
+@pytest.mark.asyncio
+async def test_merge_stderr_keeps_a_warning_next_to_the_line_that_caused_it():
+    r = await proc.run("echo one; echo WARN >&2; echo two", merge_stderr=True)
+    assert r.returncode == 0
+    assert r.stderr == ""
+    assert r.stdout.splitlines() == ["one", "WARN", "two"]
+
+
+@pytest.mark.asyncio
+async def test_the_default_keeps_the_two_streams_apart():
+    r = await proc.run("echo out; echo err >&2")
+    assert r.stdout.strip() == "out"
+    assert r.stderr.strip() == "err"
+
+
 # --- the other two channels ----------------------------------------------
 
 

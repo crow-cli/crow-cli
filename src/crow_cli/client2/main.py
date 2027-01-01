@@ -687,10 +687,15 @@ async def run_v2(
             client.emit(type="result", session_id=sid, stop_reason=stop)
             if not json_out:
                 console.print(f"\n[dim]Session: {sid}[/dim]")
-                console.print(
-                    f"[dim]Continue with: crow-cli run -a {server.name} -s {sid} "
-                    '"<your message>"[/dim]'
+                # A builtin agent has no `agent_servers` entry to name, so the
+                # `-a` form would be a command that cannot resolve; `run2` is
+                # the entry point that always launches crow's own v2 agent.
+                resume = (
+                    f"crow-cli run2 -s {sid}"
+                    if server.builtin
+                    else f"crow-cli run -a {server.name} -s {sid}"
                 )
+                console.print(f'[dim]Continue with: {resume} "<your message>"[/dim]')
     except Exception:
         tail = client.driver.stderr_tail.strip()
         if tail and not json_out:

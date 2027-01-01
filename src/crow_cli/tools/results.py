@@ -989,6 +989,29 @@ class GoalResult(ToolResult):
         return "\n".join(lines)
 
 
+@dataclass
+class ChecklistResult(ToolResult):
+    """The ledger, as text the caller can print straight out.
+
+    ``__str__`` is the text: ``print(checklist.audit())`` and ``print(r.text)``
+    are the same line, because the only output that reaches the model is what
+    the cell printed.
+    """
+
+    text: str
+    open_items: int = 0
+
+    def acp_payload(self) -> dict:
+        return {"content": "text", "text": self.text}
+
+    def __str__(self) -> str:
+        return self.text
+
+
+class ChecklistError(ToolError):
+    """The ledger could not be read or the item could not be found."""
+
+
 class GoalError(ToolError):
     """A goal could not be ended.
 

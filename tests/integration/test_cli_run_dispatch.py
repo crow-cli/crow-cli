@@ -298,9 +298,32 @@ def bench(tmp_path: Path) -> dict:
         )
     )
 
+    # `run2` launches crow's OWN v2 agent, which really connects to the MCP
+    # servers it is handed — and the bench's `global-supply` is a scripted
+    # `python -c pass` that exits at once. So this dir carries a registry (which
+    # `run` would use, and which `run2` must ignore) and no mcpServers.
+    run2_dir = tmp_path / "run2-config"
+    run2_dir.mkdir()
+    (run2_dir / ".env").write_text("API_KEY=dispatch-key\n")
+    (run2_dir / "config.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "providers": providers,
+                "models": models,
+                "db_uri": db_uri,
+                "agent_servers": {
+                    "v1-echo": entry(v1_script),
+                    "v2-echo": entry(v2_script, "acp2"),
+                },
+            },
+            sort_keys=False,
+        )
+    )
+
     return {
         "config_dir": config_dir,
         "empty_dir": empty_dir,
+        "run2_dir": run2_dir,
         "witness": witness,
         "cwd": tmp_path,
     }
@@ -326,10 +349,12 @@ def cli_env() -> dict[str, str]:
     return env
 
 
-def run_cli(bench: dict, args: list[str], timeout: float = TIMEOUT):
+def run_cli(
+    bench: dict, args: list[str], timeout: float = TIMEOUT, config_dir: Path | None = None
+):
     """`crow-cli` as a user runs it: a subprocess, its own process, real pipes."""
     return subprocess.run(
-        [str(CROW_CLI), *args, "--config-dir", str(bench["config_dir"])],
+        [str(CROW_CLI), *args, "--config-dir", str(config_dir or bench["config_dir"])],
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -739,3 +764,53 @@ def test_a_bare_run_with_no_registry_launches_crows_own_v2_agent(bench):
     # The turn ran to its end rather than dying at the announcement.
     assert '"type": "result"' in out
     assert '"stop_reason": "error"' in out
+
+
+# -- run2: crow's own v2 agent, registry ignored ------------------------------
+
+
+def test_run2_launches_crows_own_v2_agent_and_ignores_the_registry(bench):
+    """`run2` is the CLI's door to crow's own v2 agent. The `agent_servers`
+    registry is not consulted at all, so the scripted agents it names never see
+    a byte — the witness stays empty."""
+    proc = run_cli(bench, ["run2", "-j", "ping"], config_dir=bench["run2_dir"])
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    session = next(line for line in lines if line["type"] == "session")
+
+    assert session["agent"] == "crow-ai.dev"
+    assert session["protocol"] == "acp2"
+    assert saw(bench) == [], "run2 consulted the registry instead of its own agent"
+    assert lines[-1]["type"] == "result"
+
+
+def test_run2_prints_the_builtin_banner(bench):
+    proc = run_cli(bench, ["run2", "ping"], config_dir=bench["run2_dir"])
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    out = plain(proc.stdout)
+    assert "Agent: Crow (acp2)" in out
+    # The resume hint names a command that resolves: a builtin agent has no
+    # `agent_servers` entry for `-a` to find.
+    assert "crow-cli run2 -s" in out
+    assert "crow-cli run -a crow-ai.dev" not in out
+
+
+def test_run2_resolves_the_model_the_same_way(bench):
+    proc = run_cli(
+        bench, ["run2", "-j", "-m", "other-model", "ping"], config_dir=bench["run2_dir"]
+    )
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    session = next(line for line in lines if line["type"] == "session")
+    assert session["model"] == "dispatch-provider:other-model-id"
+
+
+def test_run2_unknown_model_fails_before_anything_is_spawned(bench):
+    proc = run_cli(bench, ["run2", "-m", "nope", "ping"], config_dir=bench["run2_dir"])
+
+    assert proc.returncode == 1
+    assert "Unknown model 'nope'" in plain(proc.stdout)
+    assert saw(bench) == []

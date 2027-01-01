@@ -88,6 +88,20 @@ class Done:
 
 Step = Union[Continue, Restart, Done]
 
+#: The user turn injected when the provider cut a response off at the
+#: output-token ceiling. Written as the user speaking, because that is what the
+#: history must look like to the model: an assistant message that stops
+#: mid-sentence followed by "keep going".
+TRUNCATION_NUDGE = (
+    "Your previous message was cut off by the output-token limit mid-sentence. "
+    "Continue from exactly where it stopped — do not repeat what you already "
+    "wrote — and finish the answer."
+)
+
+#: How many times one turn will resume a length-truncated response before
+#: giving up and ending the turn on what arrived.
+MAX_TRUNCATION_CONTINUATIONS = 2
+
 
 @dataclass
 class Deps:
@@ -132,6 +146,11 @@ class LoopState:
     #: Accumulated on every completion INCLUDING the one that triggers a
     #: compaction: that call was billed whether or not its answer survived.
     tokens_spent: int = 0
+    #: How many times this turn resumed a response the provider cut off at the
+    #: output-token ceiling. Bounded by :data:`MAX_TRUNCATION_CONTINUATIONS`:
+    #: a model that will not stop for length is a model to hand back to the
+    #: driver, not a loop to spin in.
+    continuations: int = 0
 
 
 async def react(ctx: TurnCtx, deps: Deps) -> Done:
@@ -262,6 +281,22 @@ async def _step(state: LoopState, turn: int, deps: Deps, engine: Any) -> Step:
         await session.add_assistant_response(
             deps.state.thinking, deps.state.content, [], log, completion.usage
         )
+        # A response the provider stopped for LENGTH is the first part of an
+        # answer, not the answer: the ceiling cut it off mid-sentence. Ending
+        # the turn here hands the client a truncated message as if it were
+        # complete — nothing downstream can tell the difference, because the
+        # wire carries no finish reason. Ask for the rest instead.
+        if completion.truncated and state.continuations < MAX_TRUNCATION_CONTINUATIONS:
+            state.continuations += 1
+            await session.add_message({"role": "user", "content": TRUNCATION_NUDGE})
+            await emitter.user_chunk(emitter.start_message(), TRUNCATION_NUDGE)
+            log.warning(
+                "Completion stopped at the output-token ceiling — continuing "
+                "the turn (%d/%d)",
+                state.continuations,
+                MAX_TRUNCATION_CONTINUATIONS,
+            )
+            return Continue()
         # End of turn is a mailbox breakpoint: if a completion landed while
         # the model was talking, inject it and keep going rather than ending
         # the turn only to be woken a moment later.

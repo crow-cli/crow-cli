@@ -1018,6 +1018,152 @@ def run(
     Forks are hidden from the telemetry surfaces (inspect, query_session,
     query_memory, list_sessions) unless include_forks/--include-forks is set.
     """
+    _run_command(
+        protocol=V2,
+        prompt=prompt,
+        prompt_file=prompt_file,
+        interactive=interactive,
+        session_id=session_id,
+        fork=fork,
+        fork_idx=fork_idx,
+        cwd=cwd,
+        verbose=verbose,
+        config_dir=config_dir,
+        config_file=config_file,
+        model=model,
+        agent_server=agent_server,
+        replay=replay,
+        json_out=json_out,
+    )
+
+
+@app.command("run2")
+def run2(
+    prompt: str = typer.Argument(
+        None, help="Prompt to send (optional in interactive mode; '-' reads stdin)"
+    ),
+    prompt_file: Path | None = typer.Option(
+        None,
+        "--prompt-file",
+        "-f",
+        help="Read the prompt from a file (useful for long subagent prompts)",
+    ),
+    interactive: bool = typer.Option(
+        False, "--interactive", "-i", help="Run in interactive mode"
+    ),
+    session_id: str | None = typer.Option(
+        None, "--session", "-s", help="Load existing session"
+    ),
+    fork: bool = typer.Option(
+        False,
+        "--fork",
+        help="Spawn a FORK of -s/--session and run inside it (requires -s). "
+        "The fork shares the source's history (no copying) and persists under "
+        "its own three-part id, which is printed so you can continue it with -s.",
+    ),
+    fork_idx: int | None = typer.Option(
+        None,
+        "--fork-idx",
+        help="Continue existing fork N of -s/--session (requires -s). "
+        "Fork 1 is the trunk — plain -s already does that.",
+    ),
+    cwd: str = typer.Option(os.getcwd(), "--cwd", "-c", help="Working directory"),
+    verbose: bool = typer.Option(
+        False, "--verbose", "-v", help="Enable verbose logging"
+    ),
+    config_dir: Path = typer.Option(
+        None,
+        "--config-dir",
+        "-d",
+        help="Configuration directory (default: ~/.agents/crow)",
+    ),
+    config_file: Path = typer.Option(
+        None,
+        "--config-file",
+        "-o",
+        help="YAML override file applied on top of the loaded config (forwarded to the agent)",
+    ),
+    model: str | None = typer.Option(
+        None,
+        "--model",
+        "-m",
+        help="Model to use (name from config.yaml models:); overrides the session's saved model",
+    ),
+    replay: bool = typer.Option(
+        False,
+        "--replay",
+        help="Re-emit a resumed session's stored updates before prompting.",
+    ),
+    json_out: bool = typer.Option(
+        False,
+        "--json",
+        "-j",
+        help="Machine-readable JSONL to stdout (one event per line; disables rich rendering)",
+    ),
+):
+    """Run the Crow client against crow's own ACP v2 agent — `crow-cli acp2`.
+
+    `crow-cli run` launches whichever `agent_servers` entry config names (and
+    falls back to crow's own agent when the registry is empty). `run2` skips
+    the registry: it always launches crow's OWN v2 agent — the code that is
+    actually running — with the same flags, the same prompt sources, the same
+    session/fork/model handling and the same output as `run`.
+
+    Everything below the agent choice is shared with `run`: the prompt comes
+    from the argument, --prompt-file/-f, or stdin ('-'); -s/--session resumes,
+    --fork/--fork-idx branch, -m/--model travels over
+    session/set_config_option, and -j/--json emits JSONL. See `crow-cli run
+    --help` for the full recipe.
+
+    The v2 agent is the one the IDE and the TUI drive; this is the CLI's way
+    in to the same agent and the same sessions.
+    """
+    _run_command(
+        protocol=V2,
+        prompt=prompt,
+        prompt_file=prompt_file,
+        interactive=interactive,
+        session_id=session_id,
+        fork=fork,
+        fork_idx=fork_idx,
+        cwd=cwd,
+        verbose=verbose,
+        config_dir=config_dir,
+        config_file=config_file,
+        model=model,
+        agent_server=None,
+        replay=replay,
+        json_out=json_out,
+        own_agent=True,
+    )
+
+
+def _run_command(
+    *,
+    protocol: str,
+    prompt: str | None,
+    prompt_file: Path | None,
+    interactive: bool,
+    session_id: str | None,
+    fork: bool,
+    fork_idx: int | None,
+    cwd: str,
+    verbose: bool,
+    config_dir: Path | None,
+    config_file: Path | None,
+    model: str | None,
+    agent_server: str | None,
+    replay: bool,
+    json_out: bool,
+    own_agent: bool = False,
+) -> None:
+    """The body `run` and `run2` share.
+
+    Resolves the prompt source, the agent, the model and the session id, then
+    hands the wire to the client that speaks the agent's protocol. `own_agent`
+    pins the launch to crow's own agent for `protocol` instead of consulting
+    `agent_servers` — the whole of what `run2` adds.
+    """
     if verbose:
         logging.basicConfig(level=logging.DEBUG)
     else:
@@ -1073,13 +1219,17 @@ def run(
     # config dir to read.
     config = Config.load(config_dir)
     apply_config_overrides(config, config_file)
-    try:
-        server = select_agent_server(
-            agent_server, config.agent_servers, V2, config_dir, config_file
-        )
-    except AgentServerError as e:
-        client._console.print(f"[red]Error: {e}[/red]")
-        raise SystemExit(1)
+    if own_agent:
+        # `run2`: crow's own agent for this protocol, never the registry.
+        server = crow_agent_server(protocol, config_dir, config_file)
+    else:
+        try:
+            server = select_agent_server(
+                agent_server, config.agent_servers, protocol, config_dir, config_file
+            )
+        except AgentServerError as e:
+            client._console.print(f"[red]Error: {e}[/red]")
+            raise SystemExit(1)
 
     # -m is a config.yaml model NAME; the wire's `model` config option speaks
     # `provider:model_id`. Resolved here, before anything is spawned, so a typo
