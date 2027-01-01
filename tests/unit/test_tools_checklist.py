@@ -72,6 +72,39 @@ async def test_audit_names_what_is_still_open():
     assert "every item is answered" in r.text
 
 
+async def test_audit_names_evidence_terms_the_draft_omits():
+    await checklist.set(["which platform module does init_glfw pick?"])
+    await checklist.tick(1, "kitty/main.py:95 init_glfw -> glfw_module = x11, kitty/glfw-x11.so")
+    r = await checklist.audit(answer="it picks the platform module at startup")
+    assert "EVIDENCE NOT IN THE DRAFT" in r.text
+    assert "init_glfw" in r.text
+    assert "glfw-x11.so" in r.text
+
+
+async def test_audit_with_a_draft_that_quotes_the_evidence_is_clean():
+    await checklist.set(["what did the toggle show?"])
+    await checklist.tick(1, "`alias_enabled_after_toggle False`")
+    r = await checklist.audit(answer="we saw alias_enabled_after_toggle False after the toggle")
+    assert "every ticked evidence term appears in the draft" in r.text
+
+
+async def test_a_note_is_kept_and_audited_against_the_draft():
+    await checklist.set(["how does sign-in look over HTTP?"])
+    r = await checklist.note("GET /auth/login -> 200 text/html form name=email")
+    assert "noted (1)" in r.text
+    r = await checklist.audit(answer="we posted the form and got 302 /dashboard/")
+    assert "NOTES NOT IN THE DRAFT" in r.text
+    assert "/auth/login" in r.text
+
+
+async def test_notes_survive_a_new_item_list():
+    await checklist.set(["one?"])
+    await checklist.note("ModuleNotFoundError: No module named kitty.fast_data_types")
+    await checklist.set(["one?", "two?"])
+    r = await checklist.audit(answer="nothing here")
+    assert "fast_data_types" in r.text
+
+
 async def test_render_is_the_answer_skeleton_in_order():
     await checklist.set(["one?", "two?"])
     await checklist.tick(1, "evidence one")

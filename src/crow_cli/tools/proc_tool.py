@@ -214,6 +214,7 @@ async def _run(
     env: dict[str, str] | None,
     timeout: float,
     limit: int,
+    merge_stderr: bool = False,
 ) -> ProcResult:
     started = time.monotonic()
     # /bin/bash explicitly, not create_subprocess_shell's /bin/sh: the
@@ -227,15 +228,17 @@ async def _run(
         env=_env(env),
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+        # merge_stderr: one pipe, so the read side sees stderr in the order
+        # the process wrote it instead of in a second buffer drained apart
+        # from the line that caused it.
+        stderr=asyncio.subprocess.STDOUT if merge_stderr else asyncio.subprocess.PIPE,
         start_new_session=True,
     )
     out, err = bytearray(), bytearray()
     state = {"truncated": False}
-    readers = [
-        asyncio.create_task(_drain(proc.stdout, out, limit, state)),
-        asyncio.create_task(_drain(proc.stderr, err, limit, state)),
-    ]
+    readers = [asyncio.create_task(_drain(proc.stdout, out, limit, state))]
+    if not merge_stderr:
+        readers.append(asyncio.create_task(_drain(proc.stderr, err, limit, state)))
 
     timed_out = False
     try:
@@ -509,6 +512,7 @@ class Proc:
         timeout: float | None = None,
         env: dict[str, str] | None = None,
         limit: int | None = None,
+        merge_stderr: bool = False,
     ) -> ProcResult:
         """Run a command and wait for it. Returns ProcResult (.returncode,
         .stdout/.stderr, .text, .timed_out, .note).
@@ -522,6 +526,12 @@ class Proc:
             env: extra environment variables, merged over os.environ.
             limit: per-stream byte cap (default 400,000); past it output is
                 drained and discarded and .truncated is True.
+            merge_stderr: send stderr into the same pipe as stdout so the two
+                arrive INTERLEAVED, in the order the process wrote them — a
+                warning stays next to the line that caused it. Use it when
+                what stderr printed and when is the observation; with the
+                default (two pipes) .stdout and .stderr arrive detached from
+                each other and the ordering is lost. .stderr is empty then.
 
         Raises:
             ProcError: missing cmd, or cwd is not a directory.
@@ -530,7 +540,7 @@ class Proc:
             raise ProcError("proc.run requires cmd=")
         return await _run(
             cmd, _workdir(cwd), env, float(timeout or _DEFAULT_TIMEOUT),
-            int(limit or _MAX_BYTES),
+            int(limit or _MAX_BYTES), merge_stderr=merge_stderr,
         )
 
     @staticmethod
