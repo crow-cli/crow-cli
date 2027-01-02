@@ -204,6 +204,45 @@ def test_dpkg_failure_blames_sudo_when_sudo_never_ran(monkeypatch, pipeline, cap
     assert "apt-get" not in out
 
 
+# ---- vs-crow, the user extension ------------------------------------------
+
+
+def make_post_install(pipeline: Path) -> Path:
+    script = pipeline.parent / "vs-crow" / "post-install.sh"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("#!/bin/sh\n")
+    return script
+
+
+def test_post_install_passes_rebuild_through_to_post_install_sh(monkeypatch, pipeline):
+    """`install crow --rebuild` has to rebuild the vsix too: post-install.sh only
+    rebuilds an existing one when told to, so a stale vsix would install an old
+    extension silently."""
+    script = make_post_install(pipeline)
+    calls = []
+    monkeypatch.setattr(
+        ic.subprocess, "run",
+        lambda argv, cwd=None, **kw: calls.append((argv, cwd)) or subprocess.CompletedProcess(argv, 0),
+    )
+    ic.post_install(pipeline, Path("/usr/share/crow"), Path("/usr/share/crow/web"), rebuild=True)
+    argv, cwd = calls[0]
+    assert argv == [
+        str(script), "--ide-dir", "/usr/share/crow", "--web-dir", "/usr/share/crow/web", "--rebuild",
+    ]
+    assert Path(cwd) == pipeline
+
+
+def test_post_install_without_rebuild_leaves_the_vsix_to_the_staleness_check(monkeypatch, pipeline):
+    script = make_post_install(pipeline)
+    calls = []
+    monkeypatch.setattr(
+        ic.subprocess, "run",
+        lambda argv, cwd=None, **kw: calls.append(argv) or subprocess.CompletedProcess(argv, 0),
+    )
+    ic.post_install(pipeline, Path("/usr/share/crow"), None)
+    assert calls[0] == [str(script), "--ide-dir", "/usr/share/crow", "--no-server"]
+
+
 # ---- the plan -------------------------------------------------------------
 
 
@@ -235,6 +274,18 @@ def test_dry_run_installs_an_already_built_deb_without_rebuilding(pipeline, tool
     assert result.exit_code == 0, result.output
     assert "would skip the build" in result.output
     assert str(deb) in result.output
+
+
+def test_dry_run_rebuild_also_plans_the_vsix_rebuild(pipeline, tools):
+    result = runner.invoke(app(), ["--dry-run", "--rebuild"])
+    assert result.exit_code == 0, result.output
+    assert "post-install.sh --rebuild" in result.output
+
+
+def test_dry_run_without_rebuild_does_not_rebuild_the_vsix(pipeline, tools):
+    result = runner.invoke(app(), ["--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert "post-install.sh --rebuild" not in result.output
 
 
 def test_dry_run_no_deb_falls_back_to_the_prefix_copy(pipeline, tools):

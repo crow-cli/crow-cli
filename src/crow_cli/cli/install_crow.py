@@ -40,7 +40,9 @@ vs-crow (the ACP chat extension) is a normal USER extension, not a built-in of
 the IDE. After the IDE is installed this command runs
 `packages/vs-crow/post-install.sh`, which builds the vsix if needed and
 installs it through each IDE's own CLI into `~/.crow/extensions` (desktop) and
-`~/.crow-server/extensions` (web server). `--no-extension` skips it.
+`~/.crow-server/extensions` (web server). `--no-extension` skips it, and
+`--rebuild` rebuilds the vsix along with the IDE (otherwise an existing vsix is
+only rebuilt when its sources are newer than it).
 """
 
 from __future__ import annotations
@@ -219,13 +221,18 @@ def copy_tree(src: Path, dst: Path) -> None:
     run(["cp", "-a", src.name, str(dst)], src.parent)
 
 
-def post_install(pipeline: Path, ide_dir: Path, web_dir: Path | None) -> None:
+def post_install(pipeline: Path, ide_dir: Path, web_dir: Path | None, rebuild: bool = False) -> None:
     """Install vs-crow as a USER extension of the installed IDE trees.
 
     Not a built-in: packages/vs-crow/post-install.sh builds the vsix if missing
     and installs it through each IDE's own CLI into the per-user extension dirs
     (~/.crow/extensions for the desktop, ~/.crow-server/extensions for the web
     server), so it updates and uninstalls like any marketplace extension.
+
+    `rebuild` is `install crow --rebuild`'s flag, passed straight through: an
+    existing vsix must be rebuilt when the caller asked for a rebuild (a stale
+    vsix installs an old extension silently — pre-secondary-sidebar vs-crow,
+    say). Without it post-install.sh still rebuilds when sources are newer.
     """
     script = pipeline.parent / "vs-crow" / "post-install.sh"
     if not script.is_file():
@@ -233,6 +240,7 @@ def post_install(pipeline: Path, ide_dir: Path, web_dir: Path | None) -> None:
         raise typer.Exit(1)
     argv = [str(script), "--ide-dir", str(ide_dir)]
     argv += ["--web-dir", str(web_dir)] if web_dir is not None else ["--no-server"]
+    argv += ["--rebuild"] if rebuild else []
     console.print(f"[dim]$ {' '.join(argv)}[/dim]")
     if subprocess.run(argv, cwd=str(pipeline)).returncode != 0:
         console.print("[red]vs-crow post-install failed[/red] — the IDE is installed, but the chat "
@@ -307,7 +315,7 @@ def install_crow(
         "chrome-sandbox). --no-deb copies the built trees under the prefix instead — no root, no sandbox.",
     ),
     no_build: bool = typer.Option(False, "--no-build", help="Fail instead of building when artifacts are missing"),
-    rebuild: bool = typer.Option(False, "--rebuild", help="Run the pipeline even if artifacts already exist"),
+    rebuild: bool = typer.Option(False, "--rebuild", help="Run the pipeline even if artifacts already exist, and rebuild the vs-crow vsix"),
     no_desktop: bool = typer.Option(False, "--no-desktop", help="Rootless route only: write the launcher but no .desktop entry (the deb ships its own)"),
     extension: bool = typer.Option(
         True,
@@ -408,7 +416,8 @@ def install_crow(
             dirs = f"[cyan]{short(home / '.crow' / 'extensions')}[/cyan]"
             if web_dir is not None:
                 dirs += f" and [cyan]{short(home / '.crow-server' / 'extensions')}[/cyan]"
-            console.print(f"would install vs-crow as a user extension → {dirs} (packages/vs-crow/post-install.sh)")
+            vsix_hint = " --rebuild" if rebuild else ""
+            console.print(f"would install vs-crow as a user extension → {dirs} (packages/vs-crow/post-install.sh{vsix_hint})")
         else:
             console.print("would skip vs-crow (--no-extension)")
         return
@@ -450,7 +459,7 @@ def install_crow(
 
     if extension:
         console.print("\n[bold]installing vs-crow[/bold] [dim](user extension, not a built-in)[/dim]")
-        post_install(pipeline, ide_dir, web_dir)
+        post_install(pipeline, ide_dir, web_dir, rebuild=rebuild)
     else:
         console.print("[dim]skipping vs-crow (--no-extension)[/dim]")
 
